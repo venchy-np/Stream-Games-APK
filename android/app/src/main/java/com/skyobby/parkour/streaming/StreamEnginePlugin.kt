@@ -160,11 +160,9 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
             return
         }
 
+        // Request only the YouTube scope needed for broadcasts, live chat, and channel info
         val scopes = listOf(
-            Scope("https://www.googleapis.com/auth/youtube"),
-            Scope("openid"),
-            Scope("email"),
-            Scope("profile")
+            Scope("https://www.googleapis.com/auth/youtube")
         )
         val request = AuthorizationRequest.builder()
             .setRequestedScopes(scopes)
@@ -184,31 +182,48 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
                         return@addOnSuccessListener
                     }
                     act.launchGoogleAuthorization(pendingIntent.intentSender) { resultCode, data ->
-                        if (resultCode != Activity.RESULT_OK || data == null) {
+                        // Always inspect data when non-null because Google Play Services may return
+                        // RESULT_CANCELED together with an Intent carrying the real ApiException code.
+                        if (data != null) {
+                            try {
+                                val resolved = client.getAuthorizationResultFromIntent(data)
+                                val token = resolved.accessToken
+                                if (!token.isNullOrBlank()) {
+                                    call.resolve(JSObject().apply {
+                                        put("ok", true)
+                                        put("accessToken", token)
+                                    })
+                                    return@launchGoogleAuthorization
+                                }
+                                if (resultCode == Activity.RESULT_OK) {
+                                    call.resolve(JSObject().apply {
+                                        put("ok", false)
+                                        put("errorCode", "missing_token")
+                                        put("error", "Signed in, but YouTube permission token was not returned.")
+                                    })
+                                    return@launchGoogleAuthorization
+                                }
+                            } catch (e: Exception) {
+                                call.resolve(formatNativeAuthError(e))
+                                return@launchGoogleAuthorization
+                            }
+                        }
+
+                        if (resultCode != Activity.RESULT_OK) {
                             call.resolve(JSObject().apply {
                                 put("ok", false)
                                 put("errorCode", "popup_closed")
-                                put("error", "Google sign-in was canceled before finishing authorization.")
+                                put(
+                                    "error",
+                                    "Google sign-in closed before returning a token (resultCode=$resultCode). Check that the Android OAuth client SHA-1 in Google Cloud matches this APK and that your Gmail is listed under Test users."
+                                )
                             })
-                            return@launchGoogleAuthorization
-                        }
-                        try {
-                            val resolved = client.getAuthorizationResultFromIntent(data)
-                            val token = resolved.accessToken
-                            if (token.isNullOrBlank()) {
-                                call.resolve(JSObject().apply {
-                                    put("ok", false)
-                                    put("errorCode", "missing_token")
-                                    put("error", "Signed in, but YouTube permission token was not returned.")
-                                })
-                            } else {
-                                call.resolve(JSObject().apply {
-                                    put("ok", true)
-                                    put("accessToken", token)
-                                })
-                            }
-                        } catch (e: Exception) {
-                            call.resolve(formatNativeAuthError(e))
+                        } else {
+                            call.resolve(JSObject().apply {
+                                put("ok", false)
+                                put("errorCode", "missing_token")
+                                put("error", "Google sign-in returned no authorization data.")
+                            })
                         }
                     }
                 } else {
@@ -237,16 +252,23 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
         val raw = e.message ?: "Google authorization failed."
         val (code, message) = when (statusCode) {
             CommonStatusCodes.DEVELOPER_ERROR -> "developer_error" to
-                "Google rejected this APK signature (DEVELOPER_ERROR). Add the debug SHA-1 fingerprint from the GitHub Actions summary to Firebase Console → Project Settings → com.venchy.ytlivestudio, then download the updated google-services.json."
+                "Google rejected this APK configuration (DEVELOPER_ERROR / code 10). Confirm package com.venchy.ytlivestudio and the exact SHA-1 from the GitHub Actions summary are saved in Google Cloud / Firebase Console, and that YouTube Data API v3 is enabled."
             CommonStatusCodes.NETWORK_ERROR -> "network_error" to
-                "Network error while contacting Google Play Services. Check your internet connection."
+                "Network error while contacting Google Play Services (code 7). Check your internet connection."
             CommonStatusCodes.SIGN_IN_REQUIRED -> "sign_in_required" to
-                "No signed-in Google account available on this device."
+                "No signed-in Google account available on this device (code 4)."
+            CommonStatusCodes.CANCELED -> "popup_closed" to
+                "Google sign-in was canceled (code 16)."
+            12500 -> "oauth_consent_error" to
+                "Google OAuth consent failed (code 12500). Ensure the OAuth consent screen has an app name, support email, YouTube Data API v3 enabled, and your Gmail added under Test users."
+            12501 -> "popup_closed" to
+                "Google sign-in was canceled (code 12501)."
             else -> if (raw.contains("access_denied", ignoreCase = true)) {
                 "access_denied" to
                     "Google blocked this account (403: access_denied). Add your Gmail under Google Cloud Console → Google Auth Platform → Audience → Test users."
             } else {
-                "android_auth_${statusCode ?: "error"}" to raw
+                val suffix = if (statusCode != null) " (code $statusCode)" else ""
+                "android_auth_${statusCode ?: "error"}" to "$raw$suffix"
             }
         }
         return JSObject().apply {
