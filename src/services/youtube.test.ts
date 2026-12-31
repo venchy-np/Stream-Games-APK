@@ -4,13 +4,20 @@ import firebaseConfigJson from '../../firebase-applet-config.json';
 import {
   YouTubeChatPoller,
   buildRtmpPublishUrl,
+  clearAllChannelTokens,
+  clearChannelAccessToken,
   extractChannelId,
   extractVideoId,
   formatGoogleAuthError,
+  getChannelAccessToken,
   getFirebaseConfig,
   mapResolutionToYouTube,
   mapYouTubeStreamStatus,
+  mergeConnectedChannels,
   pickBestBroadcast,
+  removeConnectedChannel,
+  setChannelAccessToken,
+  validateThumbnailFile,
 } from './youtube';
 import { parseLiveChatCommand } from '../game/redeems';
 import { RedeemKind } from '../game/types';
@@ -171,4 +178,62 @@ test('formatGoogleAuthError maps UNREGISTERED_ON_API_CONSOLE and mapYouTubeStrea
   assert.equal(mapYouTubeStreamStatus('error'), 'inactive');
   assert.equal(mapYouTubeStreamStatus('ready'), 'pending');
   assert.equal(mapYouTubeStreamStatus(undefined), 'pending');
+});
+
+test('mergeConnectedChannels deduplicates and preserves addedAt while updating metadata', () => {
+  const first = mergeConnectedChannels(
+    [],
+    [{ id: 'UC_one', title: 'Main Channel', handle: '@main' }],
+    'owner@example.com',
+    1000,
+  );
+  assert.equal(first.length, 1);
+  assert.equal(first[0].accountEmail, 'owner@example.com');
+  assert.equal(first[0].addedAt, 1000);
+
+  const merged = mergeConnectedChannels(
+    first,
+    [
+      { id: 'UC_one', title: 'Main Channel Renamed', handle: '@main' },
+      { id: 'UC_two', title: 'Second Brand Channel', handle: '@second' },
+    ],
+    'second@example.com',
+    2000,
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].title, 'Main Channel Renamed');
+  assert.equal(merged[0].addedAt, 1000);
+  assert.equal(merged[1].id, 'UC_two');
+  assert.equal(merged[1].addedAt, 2000);
+
+  const removed = removeConnectedChannel(merged, 'UC_one');
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].id, 'UC_two');
+});
+
+test('per-channel access tokens remain isolated in memory', () => {
+  clearAllChannelTokens();
+  setChannelAccessToken('UC_a', 'tok-a');
+  setChannelAccessToken('UC_b', 'tok-b');
+  assert.equal(getChannelAccessToken('UC_a'), 'tok-a');
+  assert.equal(getChannelAccessToken('UC_b'), 'tok-b');
+
+  clearChannelAccessToken('UC_a');
+  assert.equal(getChannelAccessToken('UC_a'), null);
+  assert.equal(getChannelAccessToken('UC_b'), 'tok-b');
+
+  clearAllChannelTokens();
+  assert.equal(getChannelAccessToken('UC_b'), null);
+});
+
+test('validateThumbnailFile checks image format and size bounds accurately', () => {
+  assert.equal(validateThumbnailFile({ type: 'image/jpeg', size: 120_000, name: 'cover.jpg' }).ok, true);
+  assert.equal(validateThumbnailFile({ type: 'image/png', size: 4_000_000, name: 'hi-res.png' }).ok, true);
+  assert.equal(validateThumbnailFile({ type: 'image/webp', size: 500_000, name: 'thumb.webp' }).ok, true);
+  assert.equal(validateThumbnailFile({ type: '', size: 100_000, name: 'photo.JPG' }).ok, true);
+
+  assert.equal(validateThumbnailFile({ type: 'image/jpeg', size: 0, name: 'empty.jpg' }).ok, false);
+  assert.equal(validateThumbnailFile({ type: 'image/gif', size: 50_000, name: 'anim.gif' }).ok, false);
+  assert.equal(validateThumbnailFile({ type: 'application/pdf', size: 50_000, name: 'doc.pdf' }).ok, false);
+  assert.equal(validateThumbnailFile({ type: 'image/jpeg', size: 20 * 1024 * 1024, name: 'huge.jpg' }).ok, false);
 });

@@ -1,0 +1,94 @@
+Three.
+Two.
+One.
+Go!
+
+One new country has joined the race!
+Two new countries have joined the race!
+Three new countries have joined the race!
+Four new countries have joined the race!
+Five new countries have joined the race!
+Six new countries have joined the race!
+Seven new countries have joined the race!
+Eight new countries have joined the race!
+Nine new countries have joined the race!
+Ten new countries have joined the race!
+More than ten new countries have joined the race!
+
+is the winner!
+
+USA.
+UK.
+Canada.
+Mexico.
+Brazil.
+Argentina.
+Chile.
+Colombia.
+Peru.
+Uruguay.
+Ecuador.
+Venezuela.
+Cuba.
+Jamaica.
+Costa Rica.
+Panama.
+France.
+Germany.
+Italy.
+Spain.
+Portugal.
+Netherlands.
+Belgium.
+Switzerland.
+Austria.
+Sweden.
+Norway.
+Denmark.
+Finland.
+Ireland.
+Poland.
+Czechia.
+Hungary.
+Romania.
+Greece.
+Ukraine.
+Croatia.
+Serbia.
+Turkey.
+Iceland.
+Bulgaria.
+Japan.
+South Korea.
+China.
+India.
+Pakistan.
+Bangladesh.
+Nepal.
+Sri Lanka.
+Thailand.
+Vietnam.
+Philippines.
+Indonesia.
+Malaysia.
+Singapore.
+Taiwan.
+Kazakhstan.
+Uzbekistan.
+Mongolia.
+UAE.
+Saudi Arabia.
+Qatar.
+Egypt.
+Israel.
+Jordan.
+Iran.
+South Africa.
+Nigeria.
+Kenya.
+Morocco.
+Ghana.
+Ethiopia.
+Tanzania.
+Australia.
+New Zealand.

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BUILTIN_GAMES,
+  FLIGHT_OF_NATIONS_MANIFEST,
   SKY_OBBY_MANIFEST,
   computeBackoffDelayMs,
   formatDurationHms,
@@ -19,6 +21,20 @@ test('built-in Sky Obby Parkour manifest targets 9:16 1080x1920 30fps without wa
   assert.equal(SKY_OBBY_MANIFEST.profile.fps, 30);
   assert.equal(SKY_OBBY_MANIFEST.profile.watermark, false);
   assert.equal(SKY_OBBY_MANIFEST.commands.length, 8);
+});
+
+test('built-in Flight of Nations manifest is registered with 9:16 1080x1920 30fps and no watermark', () => {
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.id, 'flight-of-nations');
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.engineType, 'builtin-flight-of-nations');
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.profile.aspectRatio, '9:16');
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.profile.width, 1080);
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.profile.height, 1920);
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.profile.fps, 30);
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.profile.watermark, false);
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.supportsSilentAudioBridge, true);
+  assert.equal(FLIGHT_OF_NATIONS_MANIFEST.supportsHeadlessOutput, true);
+  assert.ok(BUILTIN_GAMES.some((g) => g.id === 'flight-of-nations'));
+  assert.ok(BUILTIN_GAMES.some((g) => g.id === 'sky-obby-parkour'));
 });
 
 test('validateNewGameInput accepts valid modular game and rejects duplicates or invalid URLs', () => {

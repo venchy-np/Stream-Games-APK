@@ -40,10 +40,16 @@ class StreamingForegroundService : Service() {
         const val ACTION_STOP = "com.skyobby.parkour.action.STOP_STREAM"
         const val ACTION_UPDATE_BITRATE = "com.skyobby.parkour.action.UPDATE_BITRATE"
         const val ACTION_SEND_COMMAND = "com.skyobby.parkour.action.SEND_COMMAND"
+        const val ACTION_SEND_CHAT_MESSAGE = "com.skyobby.parkour.action.SEND_CHAT_MESSAGE"
 
         const val EXTRA_COMMAND_KIND = "command_kind"
         const val EXTRA_COMMAND_USER = "command_user"
         const val EXTRA_COMMAND_AVATAR = "command_avatar"
+        const val EXTRA_CHAT_ID = "chat_id"
+        const val EXTRA_CHAT_AUTHOR_ID = "chat_author_id"
+        const val EXTRA_CHAT_AUTHOR_NAME = "chat_author_name"
+        const val EXTRA_CHAT_TEXT = "chat_text"
+        const val EXTRA_CHAT_TIMESTAMP_MS = "chat_timestamp_ms"
         const val EXTRA_GAME_ID = "game_id"
         const val EXTRA_GAME_URL = "game_url"
         const val EXTRA_RTMP_URL = "rtmp_url"
@@ -155,6 +161,16 @@ class StreamingForegroundService : Service() {
                 val avatarUrl = intent.getStringExtra(EXTRA_COMMAND_AVATAR)
                 if (kind.isNotBlank()) {
                     virtualRenderer?.dispatchCommand(kind, username, avatarUrl)
+                }
+            }
+            ACTION_SEND_CHAT_MESSAGE -> {
+                val id = intent.getStringExtra(EXTRA_CHAT_ID) ?: "msg_${System.currentTimeMillis()}"
+                val authorId = intent.getStringExtra(EXTRA_CHAT_AUTHOR_ID) ?: "viewer"
+                val authorName = intent.getStringExtra(EXTRA_CHAT_AUTHOR_NAME) ?: "Viewer"
+                val text = intent.getStringExtra(EXTRA_CHAT_TEXT) ?: ""
+                val timestampMs = intent.getLongExtra(EXTRA_CHAT_TIMESTAMP_MS, System.currentTimeMillis())
+                if (text.isNotBlank()) {
+                    virtualRenderer?.dispatchChatMessage(id, authorId, authorName, text, timestampMs)
                 }
             }
             ACTION_STOP -> {

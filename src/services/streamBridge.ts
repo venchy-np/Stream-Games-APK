@@ -29,6 +29,13 @@ export interface NativeStreamEnginePlugin {
   stopStream(): Promise<{ stopped: boolean }>;
   updateStreamConfig(options: { bitrateKbps?: number; fps?: number }): Promise<{ updated: boolean }>;
   sendChatCommand(options: { command: string; username: string; avatarUrl?: string }): Promise<{ sent: boolean }>;
+  sendChatMessage?(options: {
+    id: string;
+    authorId: string;
+    authorName: string;
+    text: string;
+    timestampMs: number;
+  }): Promise<{ sent: boolean }>;
   authorizeYouTube(): Promise<{ ok: boolean; accessToken?: string; error?: string; errorCode?: string; apkSha1?: string }>;
   authorizeYouTubeBrowser?(): Promise<{ ok: boolean; accessToken?: string; error?: string; errorCode?: string; apkSha1?: string }>;
   requestBatteryOptimizationExemption(): Promise<{ requested: boolean; alreadyIgnored: boolean }>;
@@ -148,6 +155,23 @@ export async function sendNativeChatCommand(
   }
   try {
     return await NativeStreamEngine.sendChatCommand({ command, username, avatarUrl });
+  } catch {
+    return { sent: false };
+  }
+}
+
+export async function sendNativeChatMessage(message: {
+  id: string;
+  authorId: string;
+  authorName: string;
+  text: string;
+  timestampMs: number;
+}): Promise<{ sent: boolean }> {
+  if (!isNativeAndroid() || !NativeStreamEngine.sendChatMessage) {
+    return { sent: false };
+  }
+  try {
+    return await NativeStreamEngine.sendChatMessage(message);
   } catch {
     return { sent: false };
   }

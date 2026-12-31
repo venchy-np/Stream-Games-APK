@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronDown, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
   AppSettings,
   BroadcastPrivacy,
@@ -14,10 +14,16 @@ interface SettingsViewProps {
   selectedGame: GameManifest;
   authUser: { displayName?: string | null; email?: string | null } | null;
   channel: YouTubeChannelInfo | null;
+  connectedChannels: YouTubeChannelInfo[];
+  connectedChannelIdsWithSession: string[];
+  isNative: boolean;
   hasAccessToken: boolean;
   authLoading: boolean;
   onUpdateSettings: (next: AppSettings) => void;
   onConnectYouTube: () => void;
+  onConnectYouTubeBrowser?: () => void;
+  onSwitchChannel: (channelId: string) => void;
+  onRemoveChannel: (channelId: string) => void;
   onDisconnectYouTube: () => void;
   onOpenGameStudio: () => void;
 }
@@ -27,10 +33,16 @@ export function SettingsView({
   selectedGame,
   authUser,
   channel,
+  connectedChannels,
+  connectedChannelIdsWithSession,
+  isNative,
   hasAccessToken,
   authLoading,
   onUpdateSettings,
   onConnectYouTube,
+  onConnectYouTubeBrowser,
+  onSwitchChannel,
+  onRemoveChannel,
   onDisconnectYouTube,
   onOpenGameStudio,
 }: SettingsViewProps) {
@@ -48,50 +60,142 @@ export function SettingsView({
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-white">Settings</h1>
         <p className="mt-1.5 max-w-2xl text-sm text-zinc-400">
-          Manage your connected YouTube account, default vertical streaming profile, hidden
+          Manage your connected YouTube channels, default vertical streaming profile, hidden
           execution options, and automatic recovery rules.
         </p>
       </div>
 
-      {/* Account */}
-      <section className="flex flex-col gap-4 rounded-xl border border-zinc-800 bg-[#111113] p-6 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-sm font-medium text-white">YouTube Account</h2>
-          {authUser ? (
+      {/* Connected YouTube Channels */}
+      <section className="space-y-4 rounded-xl border border-zinc-800 bg-[#111113] p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-medium text-white">Connected YouTube Channels</h2>
             <p className="mt-1 text-xs text-zinc-400">
-              {channel?.title || authUser.displayName || authUser.email}
-              {channel?.handle ? ` (${channel.handle})` : ''}
-              {!hasAccessToken ? ' · Reconnect needed to create broadcasts' : ' · Connected via Google OAuth'}
+              Add multiple Google accounts or Brand channels and choose which channel to stream.
             </p>
-          ) : (
-            <p className="mt-1 text-xs text-zinc-500">
-              Sign in once with Google to manage YouTube Live broadcasts and chat automatically.
-            </p>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {authUser ? (
-            <>
-              {!hasAccessToken && (
-                <GoogleSignInButton
-                  onClick={onConnectYouTube}
-                  loading={authLoading}
-                  label="Reconnect"
-                  size="sm"
-                />
-              )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onConnectYouTube}
+              disabled={authLoading}
+              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[#fafafa] px-3.5 text-xs font-semibold text-[#09090b] transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{connectedChannels.length > 0 ? 'Add Channel' : 'Connect YouTube'}</span>
+            </button>
+            {(connectedChannels.length > 0 || authUser) && (
               <button
                 type="button"
                 onClick={onDisconnectYouTube}
                 className="h-9 cursor-pointer rounded-lg border border-zinc-700 px-3.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-900"
               >
-                Disconnect
+                Disconnect All
               </button>
-            </>
-          ) : (
-            <GoogleSignInButton onClick={onConnectYouTube} loading={authLoading} size="sm" />
-          )}
+            )}
+          </div>
         </div>
+
+        {connectedChannels.length > 0 ? (
+          <div className="divide-y divide-zinc-800/80 rounded-lg border border-zinc-800 bg-zinc-950/60">
+            {connectedChannels.map((ch) => {
+              const isActive = channel?.id === ch.id;
+              const hasSession = connectedChannelIdsWithSession.includes(ch.id);
+              return (
+                <div
+                  key={ch.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    {ch.thumbnailUrl ? (
+                      <img
+                        src={ch.thumbnailUrl}
+                        alt=""
+                        className="h-8 w-8 shrink-0 rounded-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-xs font-semibold text-zinc-300">
+                        {ch.title.slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-zinc-100">{ch.title}</p>
+                      <p className="truncate text-xs text-zinc-400">
+                        <span
+                          className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle ${
+                            hasSession ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                        />
+                        {ch.handle ? `${ch.handle} · ` : ''}
+                        {hasSession ? ch.accountEmail || 'Active session' : 'Reconnect needed'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isActive ? (
+                      <span className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-xs font-medium text-white">
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Active</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchChannel(ch.id)}
+                        className="h-8 cursor-pointer rounded-md border border-zinc-700 px-3 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-900"
+                      >
+                        Use Channel
+                      </button>
+                    )}
+                    {isActive && !hasSession && (
+                      <GoogleSignInButton
+                        onClick={onConnectYouTube}
+                        loading={authLoading}
+                        label="Reconnect"
+                        size="sm"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onRemoveChannel(ch.id)}
+                      title={`Remove ${ch.title}`}
+                      aria-label={`Remove ${ch.title}`}
+                      className="cursor-pointer rounded-md border border-zinc-800 p-2 text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-zinc-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : authUser && !hasAccessToken ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3">
+            <p className="text-xs text-zinc-400">
+              Signed in as {authUser.email}. Re-authorize to refresh your YouTube session.
+            </p>
+            <GoogleSignInButton
+              onClick={onConnectYouTube}
+              loading={authLoading}
+              label="Reconnect"
+              size="sm"
+            />
+          </div>
+        ) : (
+          <p className="text-xs text-zinc-500">
+            No channels connected yet. Click Connect YouTube to authorize one or more channels.
+          </p>
+        )}
+
+        {isNative && onConnectYouTubeBrowser && (
+          <button
+            type="button"
+            onClick={onConnectYouTubeBrowser}
+            disabled={authLoading}
+            className="cursor-pointer text-xs font-medium text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline disabled:opacity-50"
+          >
+            Add another Google account via Browser (PKCE)
+          </button>
+        )}
       </section>
 
       {/* Streaming Profile */}

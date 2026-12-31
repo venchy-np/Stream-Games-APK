@@ -1,15 +1,21 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   ExternalLink,
   Eye,
   EyeOff,
+  ImagePlus,
   Play,
+  Plus,
   RefreshCw,
   Square,
+  Trash2,
+  Upload,
   VolumeX,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { ResolvedStreamProfile, formatDurationHms } from '../../games/registry';
 import {
@@ -34,6 +40,8 @@ interface BroadcastViewProps {
   metrics: LiveStreamMetrics;
   authUser: { displayName?: string | null; email?: string | null } | null;
   channel: YouTubeChannelInfo | null;
+  connectedChannels: YouTubeChannelInfo[];
+  connectedChannelIdsWithSession: string[];
   hasAccessToken: boolean;
   authLoading: boolean;
   authError: string | null;
@@ -44,6 +52,15 @@ interface BroadcastViewProps {
   broadcastTitle: string;
   onBroadcastTitleChange: (title: string) => void;
   onPrivacyChange: (privacy: BroadcastPrivacy) => void;
+  thumbnailPreviewUrl: string | null;
+  thumbnailFileName: string | null;
+  thumbnailCompressed: boolean;
+  thumbnailUploading: boolean;
+  thumbnailStatus: string | null;
+  thumbnailError: string | null;
+  onSelectThumbnail: (file: File) => void;
+  onClearThumbnail: () => void;
+  onUploadThumbnailNow: () => void;
   chatState: 'idle' | 'resolving' | 'polling' | 'error';
   chatStatusText: string;
   chatLogs: ChatLogEntry[];
@@ -52,6 +69,8 @@ interface BroadcastViewProps {
   previewIframeRef: React.RefObject<HTMLIFrameElement | null>;
   onConnectYouTube: () => void;
   onConnectYouTubeBrowser?: () => void;
+  onSwitchChannel: (channelId: string) => void;
+  onRemoveChannel: (channelId: string) => void;
   onStartStream: () => void;
   onStopStream: () => void;
   onRefreshBroadcasts: () => void;
@@ -209,6 +228,8 @@ export function BroadcastView({
   metrics,
   authUser,
   channel,
+  connectedChannels,
+  connectedChannelIdsWithSession,
   hasAccessToken,
   authLoading,
   authError,
@@ -219,6 +240,15 @@ export function BroadcastView({
   broadcastTitle,
   onBroadcastTitleChange,
   onPrivacyChange,
+  thumbnailPreviewUrl,
+  thumbnailFileName,
+  thumbnailCompressed,
+  thumbnailUploading,
+  thumbnailStatus,
+  thumbnailError,
+  onSelectThumbnail,
+  onClearThumbnail,
+  onUploadThumbnailNow,
   chatState,
   chatStatusText,
   chatLogs,
@@ -227,6 +257,8 @@ export function BroadcastView({
   previewIframeRef,
   onConnectYouTube,
   onConnectYouTubeBrowser,
+  onSwitchChannel,
+  onRemoveChannel,
   onStartStream,
   onStopStream,
   onRefreshBroadcasts,
@@ -240,6 +272,107 @@ export function BroadcastView({
   const [showLivePreview, setShowLivePreview] = useState(false);
   const [showUrlChat, setShowUrlChat] = useState(false);
   const [manualVideoUrl, setManualVideoUrl] = useState('');
+  const thumbnailInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleThumbnailInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onSelectThumbnail(file);
+    }
+    e.target.value = '';
+  };
+
+  const renderThumbnailUploader = (compact = false) => (
+    <div className={compact ? 'rounded-xl border border-zinc-800 bg-[#111113] p-5' : 'space-y-2'}>
+      <input
+        ref={thumbnailInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        onChange={handleThumbnailInputChange}
+        className="hidden"
+        aria-label="Upload livestream thumbnail"
+      />
+      <div className="flex items-center justify-between gap-2">
+        <span className={compact ? 'text-sm font-medium text-white' : 'block text-xs font-medium text-zinc-300'}>
+          Livestream Thumbnail
+        </span>
+        {thumbnailPreviewUrl && (
+          <button
+            type="button"
+            onClick={onClearThumbnail}
+            disabled={thumbnailUploading}
+            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
+          >
+            <X className="h-3 w-3" />
+            <span>Remove</span>
+          </button>
+        )}
+      </div>
+
+      <div className={`flex flex-col gap-3 sm:flex-row sm:items-center ${compact ? 'mt-3' : ''}`}>
+        {thumbnailPreviewUrl ? (
+          <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 sm:w-40">
+            <img
+              src={thumbnailPreviewUrl}
+              alt="Selected stream thumbnail preview"
+              className="h-full w-full object-cover"
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => thumbnailInputRef.current?.click()}
+            className="flex aspect-video w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-950 px-3 text-center text-[11px] text-zinc-400 transition-colors hover:border-zinc-500 hover:text-zinc-200 sm:w-40"
+          >
+            <ImagePlus className="h-4 w-4 text-zinc-400" />
+            <span>Choose Image</span>
+          </button>
+        )}
+
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => thumbnailInputRef.current?.click()}
+              disabled={thumbnailUploading}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-900 disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{thumbnailPreviewUrl ? 'Change Thumbnail' : 'Upload Thumbnail'}</span>
+            </button>
+            {thumbnailPreviewUrl && activeBroadcast?.broadcastId && hasAccessToken && (
+              <button
+                type="button"
+                onClick={onUploadThumbnailNow}
+                disabled={thumbnailUploading}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#fafafa] px-3 text-xs font-semibold text-[#09090b] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <span>{thumbnailUploading ? 'Uploading...' : 'Apply to Broadcast'}</span>
+              </button>
+            )}
+          </div>
+          {thumbnailFileName && (
+            <p className="truncate text-[11px] text-zinc-300">
+              {thumbnailFileName}
+              {thumbnailCompressed ? ' · resized 1280×720' : ''}
+            </p>
+          )}
+          <p className="text-[11px] text-zinc-500">
+            JPEG, PNG, or WebP · 16:9 recommended · auto-compressed under 2 MB.
+            {!activeBroadcast ? ' Uploads automatically when you press Start Stream.' : ''}
+          </p>
+          {thumbnailStatus && (
+            <p className="text-[11px] text-emerald-400">{thumbnailStatus}</p>
+          )}
+          {thumbnailError && (
+            <p role="alert" className="text-[11px] text-red-300">
+              {thumbnailError}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   const isStreamingOrBusy =
     metrics.status === 'live' ||
@@ -348,7 +481,7 @@ export function BroadcastView({
       {chatLogs.length === 0 ? (
         <p className="py-6 text-center text-xs text-zinc-500">
           {chatState === 'polling'
-            ? 'Connected to live chat. New messages and commands (!tnt, !meteor, !fly, etc.) appear here automatically.'
+            ? 'Connected to live chat. Commands (!tnt, !meteor, !fly) and country names (Brazil, USA, Nepal, etc.) appear here automatically.'
             : 'No messages received yet. Start a broadcast, connect an active stream, or paste a live video URL to read chat.'}
         </p>
       ) : (
@@ -567,6 +700,8 @@ export function BroadcastView({
           </section>
         )}
 
+        {activeBroadcast?.broadcastId && hasAccessToken && renderThumbnailUploader(true)}
+
         {renderLiveChatSection()}
 
         {/* Stop Confirmation Modal */}
@@ -729,6 +864,10 @@ export function BroadcastView({
                 ))}
               </div>
             </div>
+
+            <div className="border-t border-zinc-800/80 pt-4">
+              {renderThumbnailUploader(false)}
+            </div>
           </div>
 
           <div className="pt-2">
@@ -771,15 +910,102 @@ export function BroadcastView({
         {/* Right Summary Column */}
         <section className="space-y-5 rounded-xl border border-zinc-800 bg-[#111113] p-6 lg:col-span-5">
           <div className="space-y-3 border-b border-zinc-800 pb-5">
-            <h2 className="text-sm font-medium text-white">YouTube Account</h2>
-            {authUser && hasAccessToken ? (
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-zinc-100">
-                  {channel?.title || authUser.displayName || authUser.email}
-                </p>
-                <p className="text-xs text-zinc-400">
-                  {channel?.handle ? `${channel.handle} · ` : ''}Connected for Live broadcasts and chat
-                </p>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-medium text-white">YouTube Channels</h2>
+              <button
+                type="button"
+                onClick={onConnectYouTube}
+                disabled={authLoading}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-zinc-900 disabled:opacity-50"
+              >
+                <Plus className="h-3 w-3" />
+                <span>{connectedChannels.length > 0 ? 'Add Channel' : 'Connect'}</span>
+              </button>
+            </div>
+
+            {connectedChannels.length > 0 ? (
+              <div className="space-y-2">
+                {connectedChannels.map((ch) => {
+                  const isActive = channel?.id === ch.id;
+                  const hasSession = connectedChannelIdsWithSession.includes(ch.id);
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors ${
+                        isActive
+                          ? 'border-zinc-600 bg-zinc-900'
+                          : 'border-zinc-800 bg-zinc-950/60 hover:border-zinc-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSwitchChannel(ch.id)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                      >
+                        {ch.thumbnailUrl ? (
+                          <img
+                            src={ch.thumbnailUrl}
+                            alt=""
+                            className="h-7 w-7 shrink-0 rounded-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-[11px] font-semibold text-zinc-300">
+                            {ch.title.slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-xs font-medium text-zinc-100">{ch.title}</p>
+                            {isActive && (
+                              <Check className="h-3 w-3 shrink-0 text-white" aria-label="Selected" />
+                            )}
+                          </div>
+                          <p className="truncate text-[10px] text-zinc-400">
+                            <span
+                              className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle ${
+                                hasSession ? 'bg-emerald-400' : 'bg-amber-400'
+                              }`}
+                            />
+                            {hasSession
+                              ? ch.handle || ch.accountEmail || 'Ready to stream'
+                              : 'Reconnect needed'}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveChannel(ch.id)}
+                        title={`Remove ${ch.title}`}
+                        aria-label={`Remove ${ch.title}`}
+                        className="cursor-pointer rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {channel && !hasAccessToken && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <GoogleSignInButton
+                      onClick={onConnectYouTube}
+                      loading={authLoading}
+                      label={`Reconnect ${channel.title}`}
+                      size="sm"
+                    />
+                  </div>
+                )}
+
+                {capabilities.isNative && onConnectYouTubeBrowser && (
+                  <button
+                    type="button"
+                    onClick={onConnectYouTubeBrowser}
+                    disabled={authLoading}
+                    className="cursor-pointer pt-1 text-[11px] font-medium text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline disabled:opacity-50"
+                  >
+                    Add another account via Browser (PKCE)
+                  </button>
+                )}
               </div>
             ) : authUser && !hasAccessToken ? (
               <div className="space-y-2.5">
@@ -795,7 +1021,8 @@ export function BroadcastView({
               </div>
             ) : (
               <p className="text-xs text-zinc-500">
-                Not connected. Sign in once with Google to manage broadcasts automatically.
+                Not connected. Sign in with Google to connect one or more YouTube channels and choose
+                which one to stream.
               </p>
             )}
           </div>

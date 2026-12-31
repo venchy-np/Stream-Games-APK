@@ -83,7 +83,8 @@ export function GameLibraryView({
                     <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                       ·
                     </span>
-                    {game.commands.length} commands
+                    {game.commands.length}{' '}
+                    {game.commands.length === 1 ? 'command' : 'commands'}
                     <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                       ·
                     </span>
@@ -116,7 +117,7 @@ export function GameLibraryView({
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
 
-                  {game.engineType === 'builtin-sky-obby' ? (
+                  {game.isBuiltIn ? (
                     <button
                       type="button"
                       onClick={() => onOpenGameStudio(game.id)}

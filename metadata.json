@@ -1,6 +1,6 @@
 {
   "name": "Remix Stream Live Games",
-  "description": "Stream Live Games Studio",
+  "description": "Mobile-first YouTube live game streaming studio with hidden 9:16 rendering, silent audio capture, Sky Obby Parkour, and Flight of Nations.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

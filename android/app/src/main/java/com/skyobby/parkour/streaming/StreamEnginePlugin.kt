@@ -612,6 +612,33 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener,
         }
     }
 
+    @PluginMethod
+    fun sendChatMessage(call: PluginCall) {
+        val text = call.getString("text")?.trim() ?: ""
+        if (text.isEmpty()) {
+            call.resolve(JSObject().apply { put("sent", false) })
+            return
+        }
+        val id = (call.getString("id") ?: "msg_${System.currentTimeMillis()}").take(128)
+        val authorId = (call.getString("authorId") ?: "viewer").take(128)
+        val authorName = (call.getString("authorName") ?: "Viewer").take(60)
+        val timestampMs = call.getDouble("timestampMs")?.toLong() ?: System.currentTimeMillis()
+        val intent = Intent(context, StreamingForegroundService::class.java).apply {
+            action = StreamingForegroundService.ACTION_SEND_CHAT_MESSAGE
+            putExtra(StreamingForegroundService.EXTRA_CHAT_ID, id)
+            putExtra(StreamingForegroundService.EXTRA_CHAT_AUTHOR_ID, authorId)
+            putExtra(StreamingForegroundService.EXTRA_CHAT_AUTHOR_NAME, authorName)
+            putExtra(StreamingForegroundService.EXTRA_CHAT_TEXT, text.take(500))
+            putExtra(StreamingForegroundService.EXTRA_CHAT_TIMESTAMP_MS, timestampMs)
+        }
+        try {
+            context.startService(intent)
+            call.resolve(JSObject().apply { put("sent", true) })
+        } catch (_: Exception) {
+            call.resolve(JSObject().apply { put("sent", false) })
+        }
+    }
+
     @SuppressLint("BatteryLife")
     @PluginMethod
     fun requestBatteryOptimizationExemption(call: PluginCall) {

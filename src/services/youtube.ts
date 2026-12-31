@@ -38,7 +38,35 @@ const ALL_COMMANDS_LABEL = ALL_REDEEM_KINDS.map((k) => REDEEM_META[k].command).j
 
 // Keep OAuth access tokens strictly in memory (never in localStorage or sessionStorage)
 let inMemoryAccessToken: string | null = null;
+const channelTokenMap = new Map<string, string>();
 let isSigningIn = false;
+
+export function setChannelAccessToken(channelId: string, token: string | null): void {
+  const id = channelId.trim();
+  if (!id) return;
+  if (token) {
+    channelTokenMap.set(id, token);
+  } else {
+    channelTokenMap.delete(id);
+  }
+}
+
+export function getChannelAccessToken(channelId: string): string | null {
+  const id = channelId.trim();
+  if (!id) return null;
+  return channelTokenMap.get(id) ?? null;
+}
+
+export function clearChannelAccessToken(channelId: string): void {
+  const id = channelId.trim();
+  if (!id) return;
+  channelTokenMap.delete(id);
+}
+
+export function clearAllChannelTokens(): void {
+  channelTokenMap.clear();
+  inMemoryAccessToken = null;
+}
 
 export function getFirebaseConfig() {
   return firebaseConfig;
@@ -337,29 +365,262 @@ export function setInMemoryAccessToken(token: string | null): void {
 }
 
 /**
- * Fetches the authenticated user's primary YouTube channel metadata.
+ * Merges newly fetched YouTube channel profiles into an existing saved list without duplicates.
  */
-export async function fetchMyYouTubeChannel(accessToken: string): Promise<YouTubeChannelInfo | null> {
+export function mergeConnectedChannels(
+  existing: YouTubeChannelInfo[],
+  incoming: YouTubeChannelInfo[],
+  accountEmail?: string | null,
+  now = Date.now(),
+): YouTubeChannelInfo[] {
+  const byId = new Map<string, YouTubeChannelInfo>();
+  for (const ch of existing) {
+    if (ch && ch.id) {
+      byId.set(ch.id, ch);
+    }
+  }
+  for (const ch of incoming) {
+    if (!ch || !ch.id) continue;
+    const prev = byId.get(ch.id);
+    byId.set(ch.id, {
+      id: ch.id,
+      title: ch.title || prev?.title || 'YouTube Channel',
+      handle: ch.handle ?? prev?.handle,
+      thumbnailUrl: ch.thumbnailUrl ?? prev?.thumbnailUrl,
+      accountEmail: accountEmail ?? ch.accountEmail ?? prev?.accountEmail ?? null,
+      addedAt: prev?.addedAt ?? ch.addedAt ?? now,
+    });
+  }
+  return Array.from(byId.values());
+}
+
+/**
+ * Removes a saved YouTube channel by ID.
+ */
+export function removeConnectedChannel(
+  existing: YouTubeChannelInfo[],
+  channelId: string,
+): YouTubeChannelInfo[] {
+  return existing.filter((ch) => ch.id !== channelId);
+}
+
+/**
+ * Fetches all YouTube channels accessible by the authenticated Google account
+ * (including Brand Account channels when authorized).
+ */
+export async function fetchMyYouTubeChannels(accessToken: string): Promise<YouTubeChannelInfo[]> {
   const url = new URL('https://www.googleapis.com/youtube/v3/channels');
   url.searchParams.set('part', 'snippet');
   url.searchParams.set('mine', 'true');
+  url.searchParams.set('maxResults', '50');
 
   const res = await fetch(url.toString(), {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body?.error?.message || `Failed to load YouTube channel (${res.status}).`);
+    throw new Error(body?.error?.message || `Failed to load YouTube channels (${res.status}).`);
   }
   const data = await res.json();
-  const item = data?.items?.[0];
-  if (!item) return null;
-  return {
-    id: String(item.id || ''),
-    title: String(item.snippet?.title || 'YouTube Channel'),
-    handle: typeof item.snippet?.customUrl === 'string' ? item.snippet.customUrl : undefined,
-    thumbnailUrl: item.snippet?.thumbnails?.default?.url,
-  };
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const seen = new Set<string>();
+  const channels: YouTubeChannelInfo[] = [];
+  for (const item of items) {
+    const id = String(item?.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    channels.push({
+      id,
+      title: String(item?.snippet?.title || 'YouTube Channel'),
+      handle: typeof item?.snippet?.customUrl === 'string' ? item.snippet.customUrl : undefined,
+      thumbnailUrl:
+        item?.snippet?.thumbnails?.medium?.url || item?.snippet?.thumbnails?.default?.url,
+    });
+  }
+  return channels;
+}
+
+/**
+ * Fetches the authenticated user's primary YouTube channel metadata.
+ */
+export async function fetchMyYouTubeChannel(accessToken: string): Promise<YouTubeChannelInfo | null> {
+  const channels = await fetchMyYouTubeChannels(accessToken);
+  return channels[0] ?? null;
+}
+
+export const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+export const MAX_RAW_THUMBNAIL_BYTES = 15 * 1024 * 1024;
+export const ACCEPTED_THUMBNAIL_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+
+export function validateThumbnailFile(file: {
+  type?: string;
+  size: number;
+  name?: string;
+}): { ok: boolean; error?: string } {
+  if (!file || !Number.isFinite(file.size) || file.size <= 0) {
+    return { ok: false, error: 'Selected image file is empty.' };
+  }
+  if (file.size > MAX_RAW_THUMBNAIL_BYTES) {
+    return { ok: false, error: 'Image is too large. Please pick an image under 15 MB.' };
+  }
+  const mime = (file.type || '').toLowerCase();
+  const ext = (file.name || '').toLowerCase().split('.').pop() || '';
+  const validMime = ACCEPTED_THUMBNAIL_TYPES.includes(
+    mime as (typeof ACCEPTED_THUMBNAIL_TYPES)[number],
+  );
+  const validExt = ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
+  if (!validMime && !(mime === '' && validExt)) {
+    return { ok: false, error: 'Unsupported format. Please select a JPEG, PNG, or WebP image.' };
+  }
+  return { ok: true };
+}
+
+export interface PreparedThumbnail {
+  blob: Blob;
+  contentType: 'image/jpeg' | 'image/png';
+  width: number;
+  height: number;
+  compressed: boolean;
+}
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not decode image file.'));
+    img.src = src;
+  });
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: 'image/jpeg',
+  quality: number,
+): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Failed to encode thumbnail image.'));
+      },
+      type,
+      quality,
+    );
+  });
+}
+
+/**
+ * Ensures the chosen thumbnail meets YouTube's upload constraints (JPEG/PNG, <= 2 MB).
+ * WebP files or images larger than 2 MB are center-cropped to 1280x720 and JPEG-compressed.
+ */
+export async function prepareThumbnailForUpload(file: File): Promise<PreparedThumbnail> {
+  const check = validateThumbnailFile(file);
+  if (!check.ok) {
+    throw new Error(check.error || 'Invalid thumbnail file.');
+  }
+
+  const mime = (file.type || '').toLowerCase();
+  const ext = (file.name || '').toLowerCase().split('.').pop() || '';
+  const isNativeYtMime =
+    mime === 'image/jpeg' || mime === 'image/png' || (mime === '' && (ext === 'jpg' || ext === 'jpeg' || ext === 'png'));
+
+  if (isNativeYtMime && file.size <= MAX_THUMBNAIL_BYTES) {
+    return {
+      blob: file,
+      contentType: mime === 'image/png' || ext === 'png' ? 'image/png' : 'image/jpeg',
+      width: 0,
+      height: 0,
+      compressed: false,
+    };
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadHtmlImage(objectUrl);
+    const targetW = 1280;
+    const targetH = 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Image processing is not available in this browser.');
+    }
+
+    // Cover-crop into 16:9 frame so any phone screenshot/photo fills the thumbnail cleanly
+    const srcRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+    const dstRatio = targetW / targetH;
+    let sx = 0;
+    let sy = 0;
+    let sw = img.naturalWidth;
+    let sh = img.naturalHeight;
+    if (srcRatio > dstRatio) {
+      sw = img.naturalHeight * dstRatio;
+      sx = (img.naturalWidth - sw) / 2;
+    } else if (srcRatio < dstRatio) {
+      sh = img.naturalWidth / dstRatio;
+      sy = (img.naturalHeight - sh) / 2;
+    }
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+
+    for (const quality of [0.9, 0.82, 0.72, 0.6, 0.48]) {
+      const blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+      if (blob.size <= MAX_THUMBNAIL_BYTES || quality === 0.48) {
+        return {
+          blob,
+          contentType: 'image/jpeg',
+          width: targetW,
+          height: targetH,
+          compressed: true,
+        };
+      }
+    }
+    throw new Error('Could not compress thumbnail under 2 MB.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Uploads a custom thumbnail image directly to an existing YouTube Live broadcast.
+ */
+export async function uploadBroadcastThumbnail(
+  accessToken: string,
+  broadcastId: string,
+  blob: Blob,
+  contentType?: string,
+): Promise<void> {
+  const cleanId = broadcastId.trim();
+  if (!cleanId) {
+    throw new Error('No broadcast ID available for thumbnail upload.');
+  }
+  const url = new URL('https://www.googleapis.com/upload/youtube/v3/thumbnails/set');
+  url.searchParams.set('videoId', cleanId);
+  url.searchParams.set('uploadType', 'media');
+
+  const resolvedType =
+    contentType || (blob.type === 'image/png' ? 'image/png' : 'image/jpeg');
+
+  const res = await fetch(url.toString(), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': resolvedType,
+    },
+    body: blob,
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const apiMsg = String(err?.error?.message || '').trim();
+    if (res.status === 403) {
+      throw new Error(
+        apiMsg ||
+          'YouTube rejected custom thumbnail upload (403). Make sure custom thumbnails are enabled/phone-verified on this channel.',
+      );
+    }
+    throw new Error(apiMsg || `Thumbnail upload failed (${res.status}).`);
+  }
 }
 
 export function buildRtmpPublishUrl(ingestionAddress: string, streamName: string): string {
@@ -634,6 +895,14 @@ export async function listMyBroadcasts(
     .filter((b: YouTubeBroadcastSummary) => Boolean(b.broadcastId));
 }
 
+export interface RawYouTubeChatMessage {
+  id: string;
+  authorId: string;
+  authorName: string;
+  text: string;
+  timestampMs: number;
+}
+
 export interface YouTubeChatPollerOptions {
   apiKey?: string;
   channelId?: string;
@@ -647,6 +916,7 @@ export interface YouTubeChatPollerOptions {
     avatarUrl: string | undefined,
     command: RedeemKind | null,
   ) => void;
+  onRawMessage?: (message: RawYouTubeChatMessage) => void;
   onStatusChange?: (status: {
     state: 'idle' | 'resolving' | 'polling' | 'error';
     message: string;
@@ -763,6 +1033,13 @@ export class YouTubeChatPoller {
   public simulateMessage(message: string, username = 'Viewer'): boolean {
     const kind = parseLiveChatCommand(message);
     this.options.onMessage?.(username, message, undefined, kind);
+    this.options.onRawMessage?.({
+      id: `sim_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      authorId: username.toLowerCase(),
+      authorName: username,
+      text: message,
+      timestampMs: Date.now(),
+    });
     if (!kind) return false;
     this.options.onCommand(kind, username, message);
     return true;
@@ -920,9 +1197,21 @@ export class YouTubeChatPoller {
             ? item.authorDetails.profileImageUrl
             : undefined;
 
+        const authorId =
+          typeof item.authorDetails?.channelId === 'string' && item.authorDetails.channelId.trim()
+            ? item.authorDetails.channelId.trim()
+            : author.toLowerCase();
+
         const kind = parseLiveChatCommand(text);
         if (text.trim()) {
           this.options.onMessage?.(author, text, avatarUrl, kind);
+          this.options.onRawMessage?.({
+            id,
+            authorId,
+            authorName: author,
+            text,
+            timestampMs: publishedAt,
+          });
         }
         if (kind) {
           this.options.onCommand(kind, author, text, avatarUrl);

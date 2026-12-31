@@ -101,7 +101,7 @@ class VideoAudioEncoder(
         ).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, options.audioBitrateKbps * 1000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32_768)
         }
         val aCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         aCodec.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -246,16 +246,24 @@ class VideoAudioEncoder(
     private fun feedAudioLoop() {
         val codec = audioCodec ?: return
         var sampleCounter = 0L
-        // Keep YouTube audio clock continuous even while the hidden game loads or is momentarily silent
-        val silenceFrame = ByteArray(1024 * 4) // 1024 stereo 16-bit samples
-        val frameDurationMs = (1024L * 1000L) / options.audioSampleRate.coerceAtLeast(16000)
+        var receivedRealPcm = false
+        // Keep YouTube audio clock continuous even while the hidden game loads or stalls briefly
+        val silenceFrame = ByteArray(1024 * 4) // 1024 stereo 16-bit samples (~21.3ms at 48kHz)
+        val startupTimeoutMs = 42L
+        val activeTimeoutMs = 120L
         while (running.get()) {
             try {
-                val pcm = pcmQueue.poll(frameDurationMs.coerceAtLeast(20L), TimeUnit.MILLISECONDS)
-                    ?: silenceFrame
+                val timeoutMs = if (receivedRealPcm) activeTimeoutMs else startupTimeoutMs
+                val polled = pcmQueue.poll(timeoutMs, TimeUnit.MILLISECONDS)
+                val pcm = if (polled != null) {
+                    receivedRealPcm = true
+                    polled
+                } else {
+                    silenceFrame
+                }
                 var offset = 0
                 while (offset < pcm.size && running.get()) {
-                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    val inIdx = codec.dequeueInputBuffer(15_000L)
                     if (inIdx < 0) continue
                     val inBuf = codec.getInputBuffer(inIdx)
                     if (inBuf == null) {
@@ -269,7 +277,7 @@ class VideoAudioEncoder(
                         break
                     }
                     inBuf.put(pcm, offset, copyLen)
-                    val ptsUs = (sampleCounter * 1_000_000L) / options.audioSampleRate
+                    val ptsUs = (sampleCounter * 1_000_000L) / options.audioSampleRate.coerceAtLeast(16000)
                     sampleCounter += copyLen / 4L // stereo 16-bit = 4 bytes/sample
                     codec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, 0)
                     offset += copyLen
@@ -317,9 +325,11 @@ class VideoAudioEncoder(
                                     }
                                 }
                             } else if (aacHeaderSent) {
-                                val raw = currentStreamMs()
-                                lastPtsMs = if (raw < lastPtsMs) lastPtsMs else raw
-                                rtmpClient.sendAacFrame(bytes, lastPtsMs)
+                                // Use sample-accurate encoder PTS so YouTube receives smooth monotonic AAC timing
+                                val encodedMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                                val ptsMs = if (encodedMs > lastPtsMs) encodedMs else lastPtsMs + 1L
+                                lastPtsMs = ptsMs
+                                rtmpClient.sendAacFrame(bytes, ptsMs)
                             }
                         }
                         codec.releaseOutputBuffer(idx, false)

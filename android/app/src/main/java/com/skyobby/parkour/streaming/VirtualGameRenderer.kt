@@ -74,6 +74,18 @@ class VirtualGameRenderer(
         }
     }
 
+    fun dispatchChatMessage(
+        id: String,
+        authorId: String,
+        authorName: String,
+        text: String,
+        timestampMs: Long
+    ) {
+        mainHandler.post {
+            presentation?.dispatchLiveChatMessage(id, authorId, authorName, text, timestampMs)
+        }
+    }
+
     fun stop() {
         mainHandler.post {
             tearDownOnMain()
@@ -364,6 +376,27 @@ class VirtualGameRenderer(
                 if (!avatarUrl.isNullOrBlank() && avatarUrl.startsWith("https://")) {
                     put("avatarUrl", avatarUrl)
                 }
+            }.toString()
+            webView?.evaluateJavascript(
+                "window.postMessage($payload, window.location.origin);",
+                null
+            )
+        }
+
+        fun dispatchLiveChatMessage(
+            id: String,
+            authorId: String,
+            authorName: String,
+            text: String,
+            timestampMs: Long
+        ) {
+            val payload = JSONObject().apply {
+                put("type", "STREAM_LIVE_CHAT")
+                put("id", id.take(128))
+                put("authorId", authorId.take(128))
+                put("authorName", authorName.take(60))
+                put("text", text.take(500))
+                put("timestampMs", timestampMs)
             }.toString()
             webView?.evaluateJavascript(
                 "window.postMessage($payload, window.location.origin);",

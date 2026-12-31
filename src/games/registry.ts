@@ -58,7 +58,33 @@ export const SKY_OBBY_MANIFEST: GameManifest = {
   supportsHeadlessOutput: true,
 };
 
-export const BUILTIN_GAMES: ReadonlyArray<GameManifest> = [SKY_OBBY_MANIFEST];
+export const FLIGHT_OF_NATIONS_MANIFEST: GameManifest = {
+  id: 'flight-of-nations',
+  name: 'Flight of Nations',
+  shortDescription:
+    'Live YouTube chat plane race where viewers type country names to launch, vote, and boost their nation to victory.',
+  category: 'Interactive 2D',
+  engineType: 'builtin-flight-of-nations',
+  entryUrl: './?mode=output&game=flight-of-nations&audioCapture=native',
+  coverImage: './src/assets/images/bg_far_sunset_1798523409528.jpg',
+  isBuiltIn: true,
+  defaultBroadcastTitle: 'Flight of Nations Live — Type Your Country in Chat',
+  profile: { ...DEFAULT_PORTRAIT_PROFILE },
+  commands: [
+    {
+      command: '<country>',
+      label: 'Vote / Boost',
+      description: 'Type any country name in chat to add, vote, and boost its plane',
+    },
+  ],
+  supportsSilentAudioBridge: true,
+  supportsHeadlessOutput: true,
+};
+
+export const BUILTIN_GAMES: ReadonlyArray<GameManifest> = [
+  SKY_OBBY_MANIFEST,
+  FLIGHT_OF_NATIONS_MANIFEST,
+];
 
 export function sanitizeGameId(raw: string): string {
   return raw

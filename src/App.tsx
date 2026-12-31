@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertCircle, ExternalLink, Gamepad2, Radio, Settings, X } from 'lucide-react';
+import { Activity, Layers, Radio, Settings as SettingsIcon } from 'lucide-react';
 import { BroadcastView } from './components/platform/BroadcastView';
 import { DiagnosticsView } from './components/platform/DiagnosticsView';
 import { GameLibraryView } from './components/platform/GameLibraryView';
 import { GoogleSignInButton } from './components/platform/GoogleSignInButton';
 import { SettingsView } from './components/platform/SettingsView';
 import { SkyObbyPlayer } from './components/SkyObbyPlayer';
+import { GameScreen as FlightOfNationsScreen } from './games/flight-of-nations/components/GameScreen';
+import type { GameSettings as FlightSettings } from './games/flight-of-nations/types';
 import {
+  BUILTIN_GAMES,
   getDefaultGame,
   getGameById,
-  getRegisteredGames,
   selectOptimalStreamProfile,
 } from './games/registry';
 import {
@@ -17,7 +19,6 @@ import {
   AppSettings,
   BroadcastPrivacy,
   DEFAULT_APP_SETTINGS,
-  GameManifest,
   LiveStreamMetrics,
   NativeCapabilities,
   RecoveryEvent,
@@ -31,115 +32,242 @@ import {
   requestBatteryExemption,
   requestNotifications,
   sendNativeChatCommand,
+  sendNativeChatMessage,
   startNativeStream,
   stopNativeStream,
   subscribeNativeEvents,
 } from './services/streamBridge';
 import {
-  GoogleAuthResult,
+  RawYouTubeChatMessage,
   YouTubeBroadcastSummary,
   YouTubeChatPoller,
+  clearAllChannelTokens,
+  clearChannelAccessToken,
   createAndBindLiveBroadcast,
   extractVideoId,
-  fetchMyYouTubeChannel,
+  fetchMyYouTubeChannels,
   getCachedAccessToken,
+  getChannelAccessToken,
   getFirebaseConfig,
   getStreamIngestionStatus,
+  initFirebaseAuth,
   listMyBroadcasts,
+  mergeConnectedChannels,
+  pickBestBroadcast,
+  prepareThumbnailForUpload,
+  removeConnectedChannel,
+  setChannelAccessToken,
+  setInMemoryAccessToken,
   signInWithGoogle,
   signInWithGoogleBrowser,
   signOutGoogle,
   subscribeAuthState,
   transitionBroadcast,
+  uploadBroadcastThumbnail,
 } from './services/youtube';
 import { ChatLogEntry } from './types/studio';
 
-type NavTab = 'library' | 'broadcast' | 'diagnostics' | 'settings';
+type PlatformTab = 'library' | 'broadcast' | 'diagnostics' | 'settings';
 
 const SETTINGS_STORAGE_KEY = 'stream_live_games_settings_v1';
-const SELECTED_GAME_KEY = 'stream_live_games_selected_v1';
+const SELECTED_GAME_STORAGE_KEY = 'stream_live_games_selected_id_v1';
+const CHANNELS_STORAGE_KEY = 'stream_live_games_channels_v1';
+const ACTIVE_CHANNEL_STORAGE_KEY = 'stream_live_games_active_channel_v1';
 
-function loadSettings(): AppSettings {
+const FLIGHT_BRIDGE_SETTINGS: FlightSettings = {
+  apiKey: '',
+  liveChatId: '',
+  chatSource: 'bridge',
+  chatWindow: 'vote10',
+};
+
+const FLIGHT_PREVIEW_SETTINGS: FlightSettings = {
+  apiKey: '',
+  liveChatId: '',
+  chatSource: 'mock',
+  chatWindow: 'vote10',
+};
+
+function loadSavedSettings(): AppSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (raw) return { ...DEFAULT_APP_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      return { ...DEFAULT_APP_SETTINGS, ...JSON.parse(raw) };
+    }
   } catch {
     // ignore storage errors
   }
   return { ...DEFAULT_APP_SETTINGS };
 }
 
-function saveSettings(settings: AppSettings): void {
+function loadSavedGameId(): string {
   try {
-    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    const raw = window.localStorage.getItem(SELECTED_GAME_STORAGE_KEY);
+    if (raw && getGameById(raw, BUILTIN_GAMES)) {
+      return raw;
+    }
   } catch {
     // ignore storage errors
   }
+  return getDefaultGame(BUILTIN_GAMES).id;
 }
 
-export default function App() {
-  const searchParams =
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-  const urlMode = searchParams?.get('mode');
-  const isCleanOutput = urlMode === 'output';
+function loadSavedChannels(): YouTubeChannelInfo[] {
+  try {
+    const raw = window.localStorage.getItem(CHANNELS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((ch): ch is YouTubeChannelInfo => Boolean(ch && typeof ch.id === 'string' && ch.id.trim()))
+      .map((ch) => ({
+        id: String(ch.id),
+        title: String(ch.title || 'YouTube Channel'),
+        handle: typeof ch.handle === 'string' ? ch.handle : undefined,
+        thumbnailUrl: typeof ch.thumbnailUrl === 'string' ? ch.thumbnailUrl : undefined,
+        accountEmail: typeof ch.accountEmail === 'string' ? ch.accountEmail : null,
+        addedAt: typeof ch.addedAt === 'number' ? ch.addedAt : undefined,
+      }));
+  } catch {
+    return [];
+  }
+}
 
-  // Preserve standalone 3D game & clean VirtualDisplay output routes
-  if (isCleanOutput) {
+function loadSavedActiveChannelId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_CHANNEL_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatShortTime(ts = Date.now()): string {
+  const d = new Date(ts);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':');
+}
+
+export function App() {
+  const query = useMemo(() => {
+    if (typeof window === 'undefined') {
+      return {
+        isOutputMode: false,
+        gameParam: null as string | null,
+        audioCaptureNative: false,
+        forceMuted: false,
+      };
+    }
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode');
+    const gameParam = params.get('game');
+    const audioCaptureNative =
+      params.get('audioCapture') === 'native' ||
+      Boolean(
+        (window as unknown as { __STREAM_SILENT_CAPTURE__?: boolean })
+          .__STREAM_SILENT_CAPTURE__,
+      );
+    const forceMuted = params.get('muted') === '1';
+    return {
+      isOutputMode: mode === 'output',
+      gameParam,
+      audioCaptureNative,
+      forceMuted,
+    };
+  }, []);
+
+  if (query.isOutputMode) {
+    if (query.gameParam === 'flight-of-nations') {
+      return (
+        <FlightOfNationsScreen
+          settings={FLIGHT_BRIDGE_SETTINGS}
+          outputOnly
+          nativeAudioCapture={query.audioCaptureNative}
+          forceMuted={query.forceMuted}
+        />
+      );
+    }
     return <SkyObbyPlayer outputOnly />;
   }
 
-  return <StreamLiveGamesShell startInGame={urlMode === 'game'} />;
+  return <StreamPlatformShell />;
 }
 
-function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
-  const [activeTab, setActiveTab] = useState<NavTab>('library');
-  const [inGameStudio, setInGameStudio] = useState(startInGame);
+function StreamPlatformShell() {
+  const games = useMemo(() => [...BUILTIN_GAMES], []);
+  const projectId = useMemo(() => getFirebaseConfig().projectId || '', []);
 
-  const [games] = useState<GameManifest[]>(() => getRegisteredGames());
-  const [selectedGameId, setSelectedGameId] = useState<string>(() => {
-    try {
-      const saved = window.localStorage.getItem(SELECTED_GAME_KEY);
-      if (saved) return saved;
-    } catch {
-      // ignore
+  const [activeTab, setActiveTab] = useState<PlatformTab>('broadcast');
+  const [selectedGameId, setSelectedGameId] = useState<string>(() => loadSavedGameId());
+  const [studioGameId, setStudioGameId] = useState<string | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(() => loadSavedSettings());
+  const [capabilities, setCapabilities] = useState<NativeCapabilities>(WEB_CAPABILITIES);
+  const [metrics, setMetrics] = useState<LiveStreamMetrics>(INITIAL_METRICS);
+  const [recoveryEvents, setRecoveryEvents] = useState<RecoveryEvent[]>([]);
+
+  const [authUser, setAuthUser] = useState<{
+    uid?: string;
+    displayName?: string | null;
+    email?: string | null;
+  } | null>(null);
+  const [connectedChannels, setConnectedChannels] = useState<YouTubeChannelInfo[]>(() =>
+    loadSavedChannels(),
+  );
+  const [activeChannelId, setActiveChannelId] = useState<string | null>(() =>
+    loadSavedActiveChannelId(),
+  );
+  const [channelTokenVersion, setChannelTokenVersion] = useState(0);
+  const [accessToken, setAccessToken] = useState<string | null>(() => getCachedAccessToken());
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
+
+  const [broadcastTitle, setBroadcastTitle] = useState<string>('');
+  const [activeBroadcast, setActiveBroadcast] = useState<ActiveBroadcastInfo | null>(null);
+  const [availableBroadcasts, setAvailableBroadcasts] = useState<YouTubeBroadcastSummary[]>([]);
+  const [broadcastsLoading, setBroadcastsLoading] = useState(false);
+
+  const [thumbnailBlob, setThumbnailBlob] = useState<Blob | null>(null);
+  const [thumbnailContentType, setThumbnailContentType] = useState<'image/jpeg' | 'image/png'>('image/jpeg');
+  const [thumbnailFileName, setThumbnailFileName] = useState<string | null>(null);
+  const [thumbnailPreviewUrl, setThumbnailPreviewUrl] = useState<string | null>(null);
+  const [thumbnailCompressed, setThumbnailCompressed] = useState(false);
+  const [thumbnailUploading, setThumbnailUploading] = useState(false);
+  const [thumbnailStatus, setThumbnailStatus] = useState<string | null>(null);
+  const [thumbnailError, setThumbnailError] = useState<string | null>(null);
+
+  const [chatState, setChatState] = useState<'idle' | 'resolving' | 'polling' | 'error'>('idle');
+  const [chatStatusText, setChatStatusText] = useState<string>('Idle');
+  const [chatLogs, setChatLogs] = useState<ChatLogEntry[]>([]);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [isStarting, setIsStarting] = useState(false);
+
+  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const pollerRef = useRef<YouTubeChatPoller | null>(null);
+  const webUptimeTimerRef = useRef<number | null>(null);
+  const thumbnailPreviewRef = useRef<string | null>(null);
+
+  const channel = useMemo(() => {
+    if (connectedChannels.length === 0) return null;
+    if (activeChannelId) {
+      const match = connectedChannels.find((c) => c.id === activeChannelId);
+      if (match) return match;
     }
-    return getDefaultGame().id;
-  });
+    return connectedChannels[0];
+  }, [connectedChannels, activeChannelId]);
+
+  const connectedChannelIdsWithSession = useMemo(() => {
+    void channelTokenVersion;
+    return connectedChannels
+      .filter((c) => Boolean(getChannelAccessToken(c.id)))
+      .map((c) => c.id);
+  }, [connectedChannels, channelTokenVersion]);
 
   const selectedGame = useMemo(
     () => getGameById(selectedGameId, games) ?? getDefaultGame(games),
     [selectedGameId, games],
   );
-
-  const [settings, setSettings] = useState<AppSettings>(loadSettings);
-  const [broadcastTitle, setBroadcastTitle] = useState(selectedGame.defaultBroadcastTitle);
-  const [capabilities, setCapabilities] = useState<NativeCapabilities>(WEB_CAPABILITIES);
-  const [metrics, setMetrics] = useState<LiveStreamMetrics>(INITIAL_METRICS);
-  const [recoveryEvents, setRecoveryEvents] = useState<RecoveryEvent[]>([]);
-
-  const [authUser, setAuthUser] = useState<{ displayName?: string | null; email?: string | null } | null>(null);
-  const [hasAccessToken, setHasAccessToken] = useState(false);
-  const [channel, setChannel] = useState<YouTubeChannelInfo | null>(null);
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
-
-  const [activeBroadcast, setActiveBroadcast] = useState<ActiveBroadcastInfo | null>(null);
-  const [availableBroadcasts, setAvailableBroadcasts] = useState<YouTubeBroadcastSummary[]>([]);
-  const [broadcastsLoading, setBroadcastsLoading] = useState(false);
-  const [isStarting, setIsStarting] = useState(false);
-  const [streamError, setStreamError] = useState<string | null>(null);
-
-  const [chatState, setChatState] = useState<'idle' | 'resolving' | 'polling' | 'error'>('idle');
-  const [chatStatusText, setChatStatusText] = useState('Not connected');
-  const [chatLogs, setChatLogs] = useState<ChatLogEntry[]>([]);
-
-  const pollerRef = useRef<YouTubeChatPoller | null>(null);
-  const lastChatTargetRef = useRef<{ liveChatId?: string | null; videoId?: string | null }>({});
-  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const webTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const webStartedAtRef = useRef<number>(0);
-  const projectId = useMemo(() => getFirebaseConfig().projectId || '', []);
 
   const resolvedProfile = useMemo(
     () =>
@@ -151,165 +279,351 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
     [settings.qualityPreset, selectedGame.profile, metrics.networkState],
   );
 
-  const appendRecovery = useCallback(
-    (entry: Omit<RecoveryEvent, 'id' | 'timestamp'>) => {
-      setRecoveryEvents((prev) => [
-        {
-          id: `${Date.now()}-${Math.random()}`,
-          timestamp: new Date().toLocaleTimeString([], { hour12: false }),
-          ...entry,
-        },
-        ...prev.slice(0, 49),
-      ]);
+  const appendRecovery = useCallback((event: Omit<RecoveryEvent, 'id'>) => {
+    setRecoveryEvents((prev) => [
+      {
+        ...event,
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      },
+      ...prev.slice(0, 99),
+    ]);
+  }, []);
+
+  const persistSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    try {
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const persistChannels = useCallback((nextChannels: YouTubeChannelInfo[], nextActiveId: string | null) => {
+    setConnectedChannels(nextChannels);
+    setActiveChannelId(nextActiveId);
+    try {
+      window.localStorage.setItem(CHANNELS_STORAGE_KEY, JSON.stringify(nextChannels));
+      if (nextActiveId) {
+        window.localStorage.setItem(ACTIVE_CHANNEL_STORAGE_KEY, nextActiveId);
+      } else {
+        window.localStorage.removeItem(ACTIVE_CHANNEL_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleSelectGame = useCallback(
+    (id: string) => {
+      const found = getGameById(id, games);
+      if (!found) return;
+      setSelectedGameId(found.id);
+      setBroadcastTitle(found.defaultBroadcastTitle);
+      try {
+        window.localStorage.setItem(SELECTED_GAME_STORAGE_KEY, found.id);
+      } catch {
+        // ignore
+      }
     },
-    [],
+    [games],
   );
 
-  // Sync broadcast title when switching games while offline
   useEffect(() => {
-    if (metrics.status === 'offline') {
+    if (!broadcastTitle) {
       setBroadcastTitle(selectedGame.defaultBroadcastTitle);
     }
-  }, [selectedGame.id, selectedGame.defaultBroadcastTitle, metrics.status]);
+  }, [selectedGame.defaultBroadcastTitle, broadcastTitle]);
 
-  // Monitor auth state (never stores OAuth tokens in localStorage/sessionStorage)
+  // Initialize native capabilities and event listeners
   useEffect(() => {
-    return subscribeAuthState(
+    let cleanup: (() => void) | undefined;
+    let active = true;
+
+    void (async () => {
+      const caps = await getStreamCapabilities();
+      if (!active) return;
+      setCapabilities(caps);
+      if (caps.isNative) {
+        const status = await getNativeStreamStatus();
+        if (active) setMetrics(status);
+        cleanup = await subscribeNativeEvents({
+          onStatus: (next) => {
+            if (active) setMetrics(next);
+          },
+          onRecovery: (ev) => {
+            if (active) appendRecovery(ev);
+          },
+          onError: (err) => {
+            if (active) setStreamError(err.message);
+          },
+        });
+      }
+    })();
+
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, [appendRecovery]);
+
+  // Initialize Firebase Auth listener
+  useEffect(() => {
+    initFirebaseAuth();
+    const unsub = subscribeAuthState(
       (user, token) => {
-        setAuthUser({ displayName: user.displayName, email: user.email });
-        setHasAccessToken(Boolean(token));
-        if (token) {
-          void fetchMyYouTubeChannel(token)
-            .then((info) => {
-              if (info) setChannel(info);
-            })
-            .catch(() => {
-              // ignore silent refresh errors
-            });
+        setAuthUser(user);
+        const resolved = token ?? getCachedAccessToken();
+        if (resolved) {
+          setAccessToken(resolved);
         }
       },
       () => {
-        if (capabilities.isNative && getCachedAccessToken()) return;
         setAuthUser(null);
-        setHasAccessToken(false);
-        setChannel(null);
+        setAccessToken(null);
       },
     );
-  }, [capabilities.isNative]);
+    return () => unsub();
+  }, []);
 
-  // Load real native Android capabilities & subscribe to foreground service telemetry
-  useEffect(() => {
-    let cleanup: (() => void) | undefined;
-
-    void getStreamCapabilities().then((caps) => setCapabilities(caps));
-    void getNativeStreamStatus().then((status) => {
-      if (status.status !== 'offline') {
-        setMetrics(status);
+  const refreshBroadcasts = useCallback(
+    async (tokenOverride?: string | null) => {
+      const token = tokenOverride ?? accessToken;
+      if (!token) return;
+      setBroadcastsLoading(true);
+      try {
+        const list = await listMyBroadcasts(token);
+        setAvailableBroadcasts(list);
+      } catch (err) {
+        appendRecovery({
+          timestamp: formatShortTime(),
+          severity: 'warning',
+          source: 'youtube',
+          message: err instanceof Error ? err.message : 'Unable to list broadcasts.',
+        });
+      } finally {
+        setBroadcastsLoading(false);
       }
-    });
+    },
+    [accessToken, appendRecovery],
+  );
 
-    void subscribeNativeEvents({
-      onStatus: (next) => setMetrics(next),
-      onRecovery: (event) => {
-        setRecoveryEvents((prev) => [
-          {
-            id: `${Date.now()}-${Math.random()}`,
-            ...event,
-          },
-          ...prev.slice(0, 49),
-        ]);
-      },
-      onError: (err) => setStreamError(err.message),
-    }).then((unsub) => {
-      cleanup = unsub;
-    });
-
+  useEffect(() => {
+    if (!accessToken) return;
+    let cancelled = false;
+    void fetchMyYouTubeChannels(accessToken)
+      .then((list) => {
+        if (cancelled || list.length === 0) return;
+        for (const ch of list) {
+          setChannelAccessToken(ch.id, accessToken);
+        }
+        setChannelTokenVersion((v) => v + 1);
+        setConnectedChannels((prev) => {
+          const merged = mergeConnectedChannels(prev, list, authUser?.email ?? null);
+          try {
+            window.localStorage.setItem(CHANNELS_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+        setActiveChannelId((prevActive) => {
+          if (prevActive && list.some((c) => c.id === prevActive)) return prevActive;
+          if (prevActive) return prevActive;
+          const nextId = list[0].id;
+          try {
+            window.localStorage.setItem(ACTIVE_CHANNEL_STORAGE_KEY, nextId);
+          } catch {
+            // ignore
+          }
+          return nextId;
+        });
+      })
+      .catch(() => {
+        // leave existing saved channel metadata intact
+      });
+    void refreshBroadcasts(accessToken);
     return () => {
-      cleanup?.();
+      cancelled = true;
+    };
+  }, [accessToken, authUser?.email, refreshBroadcasts]);
+
+  const stopChatPoller = useCallback(() => {
+    if (pollerRef.current) {
+      pollerRef.current.stop();
+      pollerRef.current = null;
+    }
+    setChatState('idle');
+    setChatStatusText('Idle');
+  }, []);
+
+  const startChatPoller = useCallback(
+    (target: { liveChatId?: string; videoId?: string; token?: string }) => {
+      const token = target.token ?? accessToken;
+      if (!token) {
+        setChatState('error');
+        setChatStatusText('Connect YouTube first.');
+        return;
+      }
+      stopChatPoller();
+      const poller = new YouTubeChatPoller({
+        accessToken: token,
+        liveChatId: target.liveChatId,
+        videoId: target.videoId,
+        onStatusChange: (status) => {
+          setChatState(status.state);
+          setChatStatusText(status.message);
+        },
+        onMessage: (username, message, avatarUrl, command) => {
+          setChatLogs((prev) => [
+            {
+              id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              timestamp: formatShortTime(),
+              username,
+              message,
+              avatarUrl,
+              command: command ?? null,
+            },
+            ...prev.slice(0, 79),
+          ]);
+        },
+        onRawMessage: (raw: RawYouTubeChatMessage) => {
+          previewIframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'STREAM_LIVE_CHAT',
+              id: raw.id,
+              authorId: raw.authorId,
+              authorName: raw.authorName,
+              text: raw.text,
+              timestampMs: raw.timestampMs,
+            },
+            window.location.origin,
+          );
+          void sendNativeChatMessage(raw);
+        },
+        onCommand: (kind, username, _message, avatarUrl) => {
+          previewIframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'STREAM_LIVE_COMMAND',
+              kind,
+              username,
+              avatarUrl,
+            },
+            window.location.origin,
+          );
+          void sendNativeChatCommand(kind, username, avatarUrl);
+        },
+      });
+      pollerRef.current = poller;
+      void poller.start();
+    },
+    [accessToken, stopChatPoller],
+  );
+
+  useEffect(() => {
+    return () => {
       pollerRef.current?.stop();
-      if (webTimerRef.current) {
-        clearInterval(webTimerRef.current);
-        webTimerRef.current = null;
+      if (webUptimeTimerRef.current !== null) {
+        window.clearInterval(webUptimeTimerRef.current);
+      }
+      if (thumbnailPreviewRef.current) {
+        URL.revokeObjectURL(thumbnailPreviewRef.current);
+        thumbnailPreviewRef.current = null;
       }
     };
   }, []);
 
-  const handleSelectGame = useCallback((id: string) => {
-    setSelectedGameId(id);
-    try {
-      window.localStorage.setItem(SELECTED_GAME_KEY, id);
-    } catch {
-      // ignore
-    }
-  }, []);
+  // Poll YouTube ingestion status while native stream is live
+  useEffect(() => {
+    if (!capabilities.isNative || !activeBroadcast || !accessToken) return;
+    if (metrics.status !== 'live' && metrics.status !== 'connecting') return;
 
-  const handleUpdateSettings = useCallback((next: AppSettings) => {
-    setSettings(next);
-    saveSettings(next);
-  }, []);
-
-  const refreshBroadcasts = useCallback(async (tokenOverride?: string) => {
-    const token = tokenOverride || getCachedAccessToken();
-    if (!token) return;
-    setBroadcastsLoading(true);
-    try {
-      const items = await listMyBroadcasts(token);
-      setAvailableBroadcasts(
-        items.filter((b) => b.lifeCycleStatus !== 'complete' && b.lifeCycleStatus !== 'revoked'),
-      );
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Could not check YouTube broadcasts.';
-      setStreamError(msg);
-    } finally {
-      setBroadcastsLoading(false);
-    }
-  }, []);
+    const timer = window.setInterval(() => {
+      void getStreamIngestionStatus(accessToken, activeBroadcast.streamId).then((status) => {
+        if (!status) return;
+        setActiveBroadcast((prev) =>
+          prev ? { ...prev, ingestionState: status.state } : prev,
+        );
+      });
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [capabilities.isNative, activeBroadcast, accessToken, metrics.status]);
 
   const applyAuthResult = useCallback(
-    async (res: GoogleAuthResult) => {
-      if (res.ok && res.user && res.accessToken) {
-        setAuthUser({ displayName: res.user.displayName, email: res.user.email });
-        setHasAccessToken(true);
-        try {
-          const info = await fetchMyYouTubeChannel(res.accessToken);
-          setChannel(info);
-          if (!info) {
-            setAuthError(
-              'Google account connected, but no YouTube channel was found on this account.',
-            );
-          }
-        } catch (err: unknown) {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'YouTube Data API v3 request failed. Ensure YouTube Data API v3 is enabled.';
-          setAuthError(msg);
-        }
-        void refreshBroadcasts(res.accessToken);
+    async (
+      result: Awaited<ReturnType<typeof signInWithGoogle>>,
+      sourceLabel: string,
+    ) => {
+      if (!result.ok || !result.accessToken) {
+        setAuthError(result.error || 'Google sign-in failed.');
+        setAuthErrorCode(result.errorCode || null);
         appendRecovery({
+          timestamp: formatShortTime(),
+          severity: 'error',
+          source: 'youtube',
+          message: `${sourceLabel} failed: ${result.error || 'unknown error'}`,
+        });
+        return;
+      }
+      setAuthError(null);
+      setAuthErrorCode(null);
+      if (result.user) setAuthUser(result.user);
+
+      try {
+        const fetchedChannels = await fetchMyYouTubeChannels(result.accessToken);
+        for (const ch of fetchedChannels) {
+          setChannelAccessToken(ch.id, result.accessToken);
+        }
+        setChannelTokenVersion((v) => v + 1);
+        const merged = mergeConnectedChannels(
+          connectedChannels,
+          fetchedChannels,
+          result.user?.email ?? null,
+        );
+        const nextActive = fetchedChannels[0]?.id ?? activeChannelId;
+        persistChannels(merged, nextActive ?? null);
+
+        // Switch active broadcast list cleanly to the newly connected channel
+        stopChatPoller();
+        setAvailableBroadcasts([]);
+        setActiveBroadcast(null);
+        setAccessToken(result.accessToken);
+        setInMemoryAccessToken(result.accessToken);
+        void refreshBroadcasts(result.accessToken);
+
+        appendRecovery({
+          timestamp: formatShortTime(),
           severity: 'info',
           source: 'youtube',
-          message: `Connected YouTube account (${res.user.email || res.user.displayName}).`,
+          message:
+            fetchedChannels.length > 1
+              ? `Connected ${fetchedChannels.length} YouTube channels via ${sourceLabel}.`
+              : `Connected ${fetchedChannels[0]?.title || 'YouTube'} via ${sourceLabel}.`,
         });
-      } else {
-        setAuthError(res.error || 'Could not connect YouTube account.');
-        setAuthErrorCode(res.errorCode || null);
+      } catch (err) {
+        setAccessToken(result.accessToken);
+        setInMemoryAccessToken(result.accessToken);
+        void refreshBroadcasts(result.accessToken);
+        appendRecovery({
+          timestamp: formatShortTime(),
+          severity: 'warning',
+          source: 'youtube',
+          message:
+            err instanceof Error
+              ? `Connected account, but failed to list channels: ${err.message}`
+              : 'Connected account, but failed to load channels.',
+        });
       }
     },
-    [appendRecovery, refreshBroadcasts],
+    [activeChannelId, appendRecovery, connectedChannels, persistChannels, refreshBroadcasts, stopChatPoller],
   );
 
   const handleConnectYouTube = useCallback(async () => {
     setAuthLoading(true);
     setAuthError(null);
     setAuthErrorCode(null);
-    setStreamError(null);
     try {
-      const res = await signInWithGoogle();
-      await applyAuthResult(res);
-    } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
-      setAuthErrorCode(null);
+      const result = await signInWithGoogle();
+      await applyAuthResult(result, 'Google Sign-In');
     } finally {
       setAuthLoading(false);
     }
@@ -319,191 +633,239 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
     setAuthLoading(true);
     setAuthError(null);
     setAuthErrorCode(null);
-    setStreamError(null);
     try {
-      const res = await signInWithGoogleBrowser();
-      await applyAuthResult(res);
-    } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Browser sign-in failed.');
-      setAuthErrorCode(null);
+      const result = await signInWithGoogleBrowser();
+      await applyAuthResult(result, 'Browser PKCE');
     } finally {
       setAuthLoading(false);
     }
   }, [applyAuthResult]);
 
-  const handleDisconnectYouTube = useCallback(async () => {
-    pollerRef.current?.stop();
-    await signOutGoogle();
-    setAuthUser(null);
-    setHasAccessToken(false);
-    setChannel(null);
-    setActiveBroadcast(null);
-    setAvailableBroadcasts([]);
-    setAuthError(null);
-    setAuthErrorCode(null);
-    setChatState('idle');
-    setChatStatusText('Not connected');
-  }, []);
-
-  const startChatListener = useCallback(
-    (
-      accessToken: string,
-      target?: { liveChatId?: string | null; videoId?: string | null },
-    ) => {
-      pollerRef.current?.stop();
-      lastChatTargetRef.current = {
-        liveChatId: target?.liveChatId || null,
-        videoId: target?.videoId || null,
-      };
-      const poller = new YouTubeChatPoller({
-        accessToken,
-        liveChatId: target?.liveChatId || undefined,
-        videoId: target?.videoId || undefined,
-        onMessage: (username, message, _avatarUrl, command) => {
-          setChatLogs((prev) => [
-            {
-              id: `${Date.now()}-${Math.random()}`,
-              timestamp: new Date().toLocaleTimeString([], { hour12: false }),
-              username,
-              command,
-              message,
-            },
-            ...prev.slice(0, 79),
-          ]);
-        },
-        onCommand: (command, username, _message, avatarUrl) => {
-          const frameWin = previewIframeRef.current?.contentWindow;
-          if (frameWin) {
-            frameWin.postMessage(
-              { type: 'STREAM_LIVE_COMMAND', kind: command, username, avatarUrl },
-              window.location.origin,
-            );
-          }
-          if (capabilities.isNative) {
-            void sendNativeChatCommand(command, username, avatarUrl);
-          }
-        },
-        onStatusChange: (status) => {
-          setChatState(status.state);
-          setChatStatusText(status.message);
-        },
-      });
-      pollerRef.current = poller;
-      void poller.start();
-    },
-    [capabilities.isNative],
-  );
-
-  const handleAttachBroadcast = useCallback(
-    (broadcast: YouTubeBroadcastSummary) => {
-      const token = getCachedAccessToken();
-      if (!token) {
-        setAuthError('Connect your YouTube account to read live chat.');
-        return;
+  const handleSwitchChannel = useCallback(
+    (channelId: string) => {
+      const target = connectedChannels.find((c) => c.id === channelId);
+      if (!target) return;
+      stopChatPoller();
+      setActiveBroadcast(null);
+      setAvailableBroadcasts([]);
+      setAuthError(null);
+      setAuthErrorCode(null);
+      persistChannels(connectedChannels, target.id);
+      const tokenForChannel = getChannelAccessToken(target.id);
+      setInMemoryAccessToken(tokenForChannel);
+      setAccessToken(tokenForChannel);
+      if (tokenForChannel) {
+        void refreshBroadcasts(tokenForChannel);
       }
-      setStreamError(null);
-      setActiveBroadcast({
-        broadcastId: broadcast.broadcastId,
-        streamId: broadcast.boundStreamId || '',
-        title: broadcast.title,
-        privacyStatus: broadcast.privacyStatus,
-        watchUrl: broadcast.watchUrl,
-        liveChatId: broadcast.liveChatId,
-        rtmpUrl: '',
-        rtmpsUrl: '',
-        ingestionState: broadcast.lifeCycleStatus === 'live' ? 'active' : 'pending',
-      });
-      startChatListener(token, {
-        liveChatId: broadcast.liveChatId,
-        videoId: broadcast.liveChatId ? null : broadcast.broadcastId,
-      });
       appendRecovery({
+        timestamp: formatShortTime(),
         severity: 'info',
         source: 'youtube',
-        message: `Connected live chat reader to "${broadcast.title}".`,
+        message: tokenForChannel
+          ? `Switched active channel to ${target.title}.`
+          : `Switched to ${target.title}. Reconnect to refresh this session.`,
       });
     },
-    [appendRecovery, startChatListener],
+    [appendRecovery, connectedChannels, persistChannels, refreshBroadcasts, stopChatPoller],
   );
 
-  const handleRetryChat = useCallback(() => {
-    const token = getCachedAccessToken();
-    if (!token) {
-      setAuthError('Connect your YouTube account to resume live chat.');
+  const handleRemoveChannel = useCallback(
+    (channelId: string) => {
+      clearChannelAccessToken(channelId);
+      setChannelTokenVersion((v) => v + 1);
+      const remaining = removeConnectedChannel(connectedChannels, channelId);
+      const nextActiveId =
+        activeChannelId === channelId ? (remaining[0]?.id ?? null) : activeChannelId;
+      persistChannels(remaining, nextActiveId);
+      if (activeChannelId === channelId) {
+        stopChatPoller();
+        setActiveBroadcast(null);
+        setAvailableBroadcasts([]);
+        const nextToken = nextActiveId ? getChannelAccessToken(nextActiveId) : null;
+        setInMemoryAccessToken(nextToken);
+        setAccessToken(nextToken);
+        if (nextToken) {
+          void refreshBroadcasts(nextToken);
+        }
+      }
+    },
+    [activeChannelId, connectedChannels, persistChannels, refreshBroadcasts, stopChatPoller],
+  );
+
+  const handleDisconnectYouTube = useCallback(async () => {
+    stopChatPoller();
+    clearAllChannelTokens();
+    setChannelTokenVersion((v) => v + 1);
+    await signOutGoogle();
+    setAccessToken(null);
+    persistChannels([], null);
+    setAuthUser(null);
+    setAvailableBroadcasts([]);
+    setActiveBroadcast(null);
+    setAuthError(null);
+    setAuthErrorCode(null);
+  }, [persistChannels, stopChatPoller]);
+
+  const handleSelectThumbnail = useCallback(async (file: File) => {
+    setThumbnailError(null);
+    setThumbnailStatus(null);
+    try {
+      const prepared = await prepareThumbnailForUpload(file);
+      if (thumbnailPreviewRef.current) {
+        URL.revokeObjectURL(thumbnailPreviewRef.current);
+      }
+      const nextUrl = URL.createObjectURL(prepared.blob);
+      thumbnailPreviewRef.current = nextUrl;
+      setThumbnailBlob(prepared.blob);
+      setThumbnailContentType(prepared.contentType);
+      setThumbnailFileName(file.name);
+      setThumbnailPreviewUrl(nextUrl);
+      setThumbnailCompressed(prepared.compressed);
+      setThumbnailStatus(
+        prepared.compressed
+          ? 'Ready (resized to 1280×720 JPEG)'
+          : 'Ready to upload with broadcast',
+      );
+    } catch (err) {
+      setThumbnailError(err instanceof Error ? err.message : 'Unable to load image.');
+    }
+  }, []);
+
+  const handleClearThumbnail = useCallback(() => {
+    if (thumbnailPreviewRef.current) {
+      URL.revokeObjectURL(thumbnailPreviewRef.current);
+      thumbnailPreviewRef.current = null;
+    }
+    setThumbnailBlob(null);
+    setThumbnailFileName(null);
+    setThumbnailPreviewUrl(null);
+    setThumbnailCompressed(false);
+    setThumbnailStatus(null);
+    setThumbnailError(null);
+  }, []);
+
+  const handleUploadThumbnailNow = useCallback(async () => {
+    if (!accessToken) {
+      setThumbnailError('Connect your YouTube channel first.');
       return;
     }
-    startChatListener(token, lastChatTargetRef.current);
-  }, [startChatListener]);
-
-  const handleConnectChatByUrl = useCallback(
-    (videoUrl: string) => {
-      const token = getCachedAccessToken();
-      if (!token) {
-        setAuthError('Connect your YouTube account to read live chat.');
-        return;
-      }
-      const videoId = extractVideoId(videoUrl);
-      if (!videoId) return;
-      setStreamError(null);
-      startChatListener(token, { videoId });
-    },
-    [startChatListener],
-  );
+    if (!activeBroadcast?.broadcastId) {
+      setThumbnailError('Start or attach a broadcast first to upload its thumbnail.');
+      return;
+    }
+    if (!thumbnailBlob) {
+      setThumbnailError('Select a thumbnail image first.');
+      return;
+    }
+    setThumbnailUploading(true);
+    setThumbnailError(null);
+    setThumbnailStatus('Uploading thumbnail...');
+    try {
+      await uploadBroadcastThumbnail(
+        accessToken,
+        activeBroadcast.broadcastId,
+        thumbnailBlob,
+        thumbnailContentType,
+      );
+      setThumbnailStatus('Thumbnail uploaded to YouTube broadcast.');
+      appendRecovery({
+        timestamp: formatShortTime(),
+        severity: 'info',
+        source: 'youtube',
+        message: `Uploaded custom thumbnail for "${activeBroadcast.title}".`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Thumbnail upload failed.';
+      setThumbnailError(msg);
+      setThumbnailStatus(null);
+      appendRecovery({
+        timestamp: formatShortTime(),
+        severity: 'warning',
+        source: 'youtube',
+        message: `Thumbnail upload failed: ${msg}`,
+      });
+    } finally {
+      setThumbnailUploading(false);
+    }
+  }, [accessToken, activeBroadcast, appendRecovery, thumbnailBlob, thumbnailContentType]);
 
   const handleStartStream = useCallback(async () => {
-    setStreamError(null);
-    const token = getCachedAccessToken();
-    if (!token) {
-      setStreamError('Connect your YouTube account before starting a broadcast.');
+    if (!accessToken) {
+      setAuthError('Connect your YouTube account before starting a stream.');
       return;
     }
-
+    setStreamError(null);
     setIsStarting(true);
-    setMetrics((prev) => ({
-      ...prev,
-      status: 'initializing',
-      activeGameId: selectedGame.id,
-      width: resolvedProfile.width,
-      height: resolvedProfile.height,
-      fps: resolvedProfile.fps,
-      bitrateKbps: resolvedProfile.bitrateKbps,
-      audioMutedLocally: settings.muteLocalSpeakers,
-      lastError: null,
-    }));
-
     try {
-      // 1. Automatically create broadcast + RTMP stream + bind (zero manual keys)
-      const broadcast = await createAndBindLiveBroadcast(token, {
-        title: broadcastTitle.trim() || selectedGame.defaultBroadcastTitle,
-        description: `Streamed with Stream Live Games — ${selectedGame.name}`,
+      const title = broadcastTitle.trim() || selectedGame.defaultBroadcastTitle;
+      const created = await createAndBindLiveBroadcast(accessToken, {
+        title,
+        description: selectedGame.shortDescription,
         privacyStatus: settings.privacyStatus,
         resolutionHeight: resolvedProfile.height,
         fps: resolvedProfile.fps,
       });
-      setActiveBroadcast(broadcast);
+
+      const broadcastInfo: ActiveBroadcastInfo = {
+        ...created,
+        title,
+        privacyStatus: settings.privacyStatus,
+      };
+      setActiveBroadcast(broadcastInfo);
       appendRecovery({
+        timestamp: formatShortTime(),
         severity: 'info',
         source: 'youtube',
-        message: `Created broadcast "${broadcast.title}" (${broadcast.privacyStatus}).`,
+        message: `Created YouTube broadcast "${title}".`,
       });
 
-      // 2. Automatically start live chat detection
-      startChatListener(token, {
-        liveChatId: broadcast.liveChatId,
-        videoId: broadcast.liveChatId ? null : broadcast.broadcastId,
-      });
+      if (thumbnailBlob) {
+        setThumbnailUploading(true);
+        setThumbnailError(null);
+        setThumbnailStatus('Uploading thumbnail...');
+        try {
+          await uploadBroadcastThumbnail(
+            accessToken,
+            created.broadcastId,
+            thumbnailBlob,
+            thumbnailContentType,
+          );
+          setThumbnailStatus('Thumbnail uploaded to YouTube broadcast.');
+          appendRecovery({
+            timestamp: formatShortTime(),
+            severity: 'info',
+            source: 'youtube',
+            message: `Uploaded custom thumbnail for "${title}".`,
+          });
+        } catch (thumbErr) {
+          const thumbMsg =
+            thumbErr instanceof Error ? thumbErr.message : 'Thumbnail upload failed.';
+          setThumbnailError(thumbMsg);
+          setThumbnailStatus(null);
+          appendRecovery({
+            timestamp: formatShortTime(),
+            severity: 'warning',
+            source: 'youtube',
+            message: `Broadcast created, but thumbnail failed: ${thumbMsg}`,
+          });
+        } finally {
+          setThumbnailUploading(false);
+        }
+      }
 
-      // 3. Launch native Android hidden VirtualDisplay + MediaCodec + RTMP service when available
+      if (created.liveChatId) {
+        startChatPoller({ liveChatId: created.liveChatId, token: accessToken });
+      } else {
+        startChatPoller({ videoId: created.broadcastId, token: accessToken });
+      }
+
       if (capabilities.isNative) {
-        const gameUrl = selectedGame.entryUrl.startsWith('http')
-          ? selectedGame.entryUrl
-          : `https://localhost/${selectedGame.entryUrl.replace(/^\.\//, '')}`;
-
-        const nativeRes = await startNativeStream({
+        const gameUrl = `https://localhost/${selectedGame.entryUrl.replace(/^\.\//, '')}`;
+        const startRes = await startNativeStream({
           gameId: selectedGame.id,
           gameUrl,
-          rtmpUrl: broadcast.rtmpsUrl || broadcast.rtmpUrl,
-          title: broadcast.title,
+          rtmpUrl: created.rtmpUrl,
+          title,
           width: resolvedProfile.width,
           height: resolvedProfile.height,
           fps: resolvedProfile.fps,
@@ -515,221 +877,236 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
           autoReconnect: settings.autoReconnect,
           autoRecoverGame: settings.autoRecoverGame,
         });
-
-        if (!nativeRes.started) {
-          throw new Error(nativeRes.error || 'Native Android streaming service failed to start.');
+        if (!startRes.started) {
+          throw new Error(startRes.error || 'Failed to start Android streaming engine.');
         }
-
-        appendRecovery({
-          severity: 'info',
-          source: 'service',
-          message: 'Hidden VirtualDisplay foreground service started.',
-        });
-      } else {
-        // Web mode: broadcast + chat are live via YouTube API; clearly inform user RTMP push needs Android APK
-        webStartedAtRef.current = Date.now();
-        if (webTimerRef.current) clearInterval(webTimerRef.current);
-        webTimerRef.current = setInterval(() => {
-          const elapsed = Math.floor((Date.now() - webStartedAtRef.current) / 1000);
-          setMetrics((prev) => ({
-            ...prev,
-            uptimeSeconds: elapsed,
-            networkState: navigator.onLine ? 'connected' : 'offline',
-          }));
-        }, 1000);
-
         setMetrics((prev) => ({
           ...prev,
-          status: 'live',
+          status: 'connecting',
           activeGameId: selectedGame.id,
-          uptimeSeconds: 0,
           width: resolvedProfile.width,
           height: resolvedProfile.height,
           fps: resolvedProfile.fps,
           bitrateKbps: resolvedProfile.bitrateKbps,
-          networkState: navigator.onLine ? 'connected' : 'offline',
-          virtualDisplayActive: false,
           audioMutedLocally: settings.muteLocalSpeakers,
           lastError: null,
         }));
+      } else {
+        if (webUptimeTimerRef.current !== null) {
+          window.clearInterval(webUptimeTimerRef.current);
+        }
+        const startedAt = Date.now();
+        setMetrics({
+          ...INITIAL_METRICS,
+          status: 'live',
+          activeGameId: selectedGame.id,
+          width: resolvedProfile.width,
+          height: resolvedProfile.height,
+          fps: resolvedProfile.fps,
+          bitrateKbps: resolvedProfile.bitrateKbps,
+          networkState: 'connected',
+          audioMutedLocally: settings.muteLocalSpeakers,
+          uptimeSeconds: 0,
+        });
+        webUptimeTimerRef.current = window.setInterval(() => {
+          setMetrics((prev) => ({
+            ...prev,
+            uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+          }));
+        }, 1000);
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to start broadcast.';
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to start broadcast.';
       setStreamError(msg);
-      setMetrics((prev) => ({ ...prev, status: 'error', lastError: msg }));
       appendRecovery({
+        timestamp: formatShortTime(),
         severity: 'error',
-        source: 'youtube',
+        source: 'service',
         message: msg,
       });
     } finally {
       setIsStarting(false);
     }
   }, [
-    selectedGame,
-    resolvedProfile,
-    broadcastTitle,
-    settings,
-    capabilities.isNative,
+    accessToken,
     appendRecovery,
-    startChatListener,
+    broadcastTitle,
+    capabilities.isNative,
+    resolvedProfile,
+    selectedGame,
+    settings,
+    startChatPoller,
+    thumbnailBlob,
+    thumbnailContentType,
   ]);
 
   const handleStopStream = useCallback(async () => {
-    setMetrics((prev) => ({ ...prev, status: 'stopping' }));
-    if (webTimerRef.current) {
-      clearInterval(webTimerRef.current);
-      webTimerRef.current = null;
+    stopChatPoller();
+    if (webUptimeTimerRef.current !== null) {
+      window.clearInterval(webUptimeTimerRef.current);
+      webUptimeTimerRef.current = null;
     }
-    pollerRef.current?.stop();
-    setChatState('idle');
-    setChatStatusText('Not connected');
-
     if (capabilities.isNative) {
       await stopNativeStream();
     }
-
-    const token = getCachedAccessToken();
-    if (token && activeBroadcast?.broadcastId) {
+    if (accessToken && activeBroadcast?.broadcastId) {
       try {
-        await transitionBroadcast(token, activeBroadcast.broadcastId, 'complete');
-        appendRecovery({
-          severity: 'info',
-          source: 'youtube',
-          message: 'Ended YouTube Live broadcast cleanly.',
-        });
+        await transitionBroadcast(accessToken, activeBroadcast.broadcastId, 'complete');
       } catch {
-        // Broadcast may still be in 'created' state if no RTMP video frames arrived
+        // broadcast may already be idle/complete
       }
     }
-
-    setActiveBroadcast(null);
-    setMetrics({
+    setMetrics((prev) => ({
       ...INITIAL_METRICS,
-      width: resolvedProfile.width,
-      height: resolvedProfile.height,
-      fps: resolvedProfile.fps,
-      bitrateKbps: resolvedProfile.bitrateKbps,
+      networkState: prev.networkState,
+    }));
+    appendRecovery({
+      timestamp: formatShortTime(),
+      severity: 'info',
+      source: 'service',
+      message: 'Stream stopped cleanly.',
     });
-  }, [capabilities.isNative, activeBroadcast, resolvedProfile, appendRecovery]);
+  }, [accessToken, activeBroadcast, appendRecovery, capabilities.isNative, stopChatPoller]);
 
-  const handleRequestBattery = useCallback(async () => {
-    const res = await requestBatteryExemption();
-    if (res.alreadyIgnored || res.requested) {
-      const caps = await getStreamCapabilities();
-      setCapabilities(caps);
+  const handleAttachBroadcast = useCallback(
+    (b: YouTubeBroadcastSummary) => {
+      setActiveBroadcast({
+        broadcastId: b.broadcastId,
+        streamId: b.boundStreamId || '',
+        title: b.title,
+        privacyStatus:
+          b.privacyStatus === 'public' || b.privacyStatus === 'private'
+            ? b.privacyStatus
+            : 'unlisted',
+        watchUrl: `https://www.youtube.com/watch?v=${b.broadcastId}`,
+        liveChatId: b.liveChatId,
+        rtmpUrl: '',
+        rtmpsUrl: '',
+        ingestionState: b.lifeCycleStatus === 'live' ? 'active' : 'pending',
+      });
+      if (b.liveChatId) {
+        startChatPoller({ liveChatId: b.liveChatId });
+      } else {
+        startChatPoller({ videoId: b.broadcastId });
+      }
+      setActiveTab('broadcast');
+    },
+    [startChatPoller],
+  );
+
+  const handleRetryChat = useCallback(() => {
+    if (activeBroadcast?.liveChatId) {
+      startChatPoller({ liveChatId: activeBroadcast.liveChatId });
+      return;
     }
+    if (activeBroadcast?.broadcastId) {
+      startChatPoller({ videoId: activeBroadcast.broadcastId });
+      return;
+    }
+    const best = pickBestBroadcast(availableBroadcasts.filter((b) => Boolean(b.liveChatId)));
+    if (best?.liveChatId) {
+      startChatPoller({ liveChatId: best.liveChatId });
+    }
+  }, [activeBroadcast, availableBroadcasts, startChatPoller]);
+
+  const handleConnectChatByUrl = useCallback(
+    (videoUrl: string) => {
+      const videoId = extractVideoId(videoUrl);
+      if (!videoId) {
+        setChatState('error');
+        setChatStatusText('Enter a valid YouTube video URL or 11-character video ID.');
+        return;
+      }
+      startChatPoller({ videoId });
+    },
+    [startChatPoller],
+  );
+
+  const handleRequestBatteryExemption = useCallback(async () => {
+    await requestBatteryExemption();
+    const caps = await getStreamCapabilities();
+    setCapabilities(caps);
   }, []);
 
   const handleRequestNotifications = useCallback(async () => {
-    const res = await requestNotifications();
-    setCapabilities((prev) => ({ ...prev, notificationPermissionGranted: res.granted }));
+    await requestNotifications();
+    const caps = await getStreamCapabilities();
+    setCapabilities(caps);
   }, []);
 
-  // Poll YouTube ingestion status while live until YouTube confirms active feed
-  useEffect(() => {
-    const streamId = activeBroadcast?.streamId;
-    const active =
-      metrics.status === 'live' ||
-      metrics.status === 'connecting' ||
-      metrics.status === 'initializing';
-    if (!capabilities.isNative || !active || !streamId || activeBroadcast?.ingestionState === 'active') {
-      return;
-    }
-    const token = getCachedAccessToken();
-    if (!token) return;
-
-    let cancelled = false;
-    const check = async () => {
-      try {
-        const res = await getStreamIngestionStatus(token, streamId);
-        if (cancelled) return;
-        if (res.state !== activeBroadcast.ingestionState) {
-          setActiveBroadcast((prev) =>
-            prev && prev.streamId === streamId ? { ...prev, ingestionState: res.state } : prev,
-          );
-          if (res.state === 'active') {
-            appendRecovery({
-              severity: 'info',
-              source: 'youtube',
-              message: 'YouTube confirmed active RTMP video & audio ingestion.',
-            });
-          }
-        }
-      } catch {
-        // ignore transient polling failure
-      }
-    };
-    const interval = setInterval(() => void check(), 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [
-    capabilities.isNative,
-    metrics.status,
-    activeBroadcast?.streamId,
-    activeBroadcast?.ingestionState,
-    appendRecovery,
-  ]);
-
-  if (inGameStudio) {
-    return <SkyObbyPlayer onBackToPlatform={() => setInGameStudio(false)} />;
+  if (studioGameId === 'sky-obby-parkour') {
+    return <SkyObbyPlayer onBackToPlatform={() => setStudioGameId(null)} />;
   }
 
-  const navItems: Array<{ id: NavTab; label: string; icon: typeof Gamepad2 }> = [
-    { id: 'library', label: 'Library', icon: Gamepad2 },
+  if (studioGameId === 'flight-of-nations') {
+    return (
+      <FlightOfNationsScreen
+        settings={FLIGHT_PREVIEW_SETTINGS}
+        onBack={() => setStudioGameId(null)}
+      />
+    );
+  }
+
+  const navItems: Array<{ id: PlatformTab; label: string; icon: typeof Radio }> = [
+    { id: 'library', label: 'Library', icon: Layers },
     { id: 'broadcast', label: 'Broadcast', icon: Radio },
     { id: 'diagnostics', label: 'Diagnostics', icon: Activity },
-    { id: 'settings', label: 'Settings', icon: Settings },
+    { id: 'settings', label: 'Settings', icon: SettingsIcon },
   ];
 
-  const isLive = metrics.status === 'live' || metrics.status === 'reconnecting' || metrics.status === 'degraded';
+  const hasAccessToken = Boolean(accessToken);
 
   return (
-    <div className="flex min-h-[100dvh] flex-col bg-[#09090b] text-[#fafafa]">
-      {/* Clean 3-Zone Top Bar (Desktop & Tablet) */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/90 bg-[#09090b]/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6">
-          {/* Zone 1: Single wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('library')}
-            className="cursor-pointer text-sm font-semibold tracking-tight text-white whitespace-nowrap shrink-0"
-          >
-            Stream Live Games
-          </button>
+    <div className="flex min-h-screen flex-col bg-[#09090b] text-zinc-100">
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090b]/90 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setActiveTab('broadcast')}
+              className="inline-flex cursor-pointer items-center gap-2.5 text-sm font-semibold tracking-tight text-white whitespace-nowrap"
+            >
+              <img
+                src="./logo.png"
+                alt=""
+                className="h-7 w-7 shrink-0 rounded-md object-contain"
+              />
+              <span>Stream Live Games</span>
+            </button>
 
-          {/* Zone 2: Clean single-line text nav links (hidden on mobile where bottom bar lives) */}
-          <nav className="hidden items-center gap-6 md:flex" aria-label="Primary navigation">
-            {navItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`cursor-pointer text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    active ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {item.label}
-                  {item.id === 'broadcast' && isLive ? ' (LIVE)' : ''}
-                </button>
-              );
-            })}
-          </nav>
+            <nav className="hidden items-center gap-1 md:flex" aria-label="Primary navigation">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-zinc-800 text-white'
+                        : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
-          {/* Zone 3: Single primary account action */}
-          <div className="flex shrink-0 items-center">
-            {authUser && hasAccessToken ? (
+          <div className="flex items-center gap-2">
+            {hasAccessToken ? (
               <button
                 type="button"
                 onClick={() => setActiveTab('settings')}
-                className="inline-flex h-9 cursor-pointer items-center rounded-lg border border-zinc-800 bg-[#111113] px-3 text-xs font-medium text-zinc-200 whitespace-nowrap shrink-0 transition-colors hover:border-zinc-700 hover:text-white"
+                className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-3 text-xs font-medium text-zinc-200 whitespace-nowrap hover:bg-zinc-900"
               >
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                 <span className="max-w-[140px] truncate">
-                  {channel?.title || authUser.displayName || authUser.email}
+                  {channel?.title || authUser?.displayName || 'YouTube Connected'}
                 </span>
               </button>
             ) : (
@@ -744,75 +1121,21 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
         </div>
       </header>
 
-      {/* Surface auth errors on Library, Diagnostics, and Settings too */}
-      {authError && activeTab !== 'broadcast' && (
-        <div className="mx-auto w-full max-w-6xl px-4 pt-4 sm:px-6">
-          <div
-            role="alert"
-            className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-red-900/60 bg-red-950/30 px-4 py-3 text-xs text-red-200"
-          >
-            <div className="flex min-w-0 flex-1 items-start gap-2.5">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-              <div className="space-y-2">
-                <p className="leading-relaxed">{authError}</p>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {capabilities.isNative &&
-                    (authErrorCode === 'unregistered_app' ||
-                      authErrorCode === 'developer_error' ||
-                      authErrorCode === 'oauth_consent_error' ||
-                      authErrorCode === 'popup_closed') && (
-                      <button
-                        type="button"
-                        onClick={handleConnectYouTubeBrowser}
-                        disabled={authLoading}
-                        className="cursor-pointer rounded-md bg-white px-3 py-1.5 text-[11px] font-semibold text-zinc-950 hover:opacity-90 disabled:opacity-50"
-                      >
-                        Sign in via Browser (PKCE)
-                      </button>
-                    )}
-                  {(authErrorCode === 'access_denied' || authError.toLowerCase().includes('testing mode')) &&
-                    projectId && (
-                      <a
-                        href={`https://console.cloud.google.com/auth/audience?project=${encodeURIComponent(projectId)}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-white underline underline-offset-2"
-                      >
-                        <span>Add Test User in Google Cloud Console</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthError(null);
-                setAuthErrorCode(null);
-              }}
-              aria-label="Dismiss error"
-              className="cursor-pointer rounded p-0.5 text-red-300 hover:bg-red-950/50 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-8 pb-24 sm:px-6 md:pb-12">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 pb-24 sm:px-6 md:pb-12">
         {activeTab === 'library' && (
           <GameLibraryView
             games={games}
             selectedGameId={selectedGame.id}
-            activeStreamingGameId={isLive ? metrics.activeGameId : null}
+            activeStreamingGameId={metrics.activeGameId}
             onSelectGame={handleSelectGame}
             onStartWithGame={(id) => {
               handleSelectGame(id);
               setActiveTab('broadcast');
             }}
-            onOpenGameStudio={() => setInGameStudio(true)}
+            onOpenGameStudio={(id) => {
+              handleSelectGame(id);
+              setStudioGameId(id);
+            }}
           />
         )}
 
@@ -826,6 +1149,8 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
             metrics={metrics}
             authUser={authUser}
             channel={channel}
+            connectedChannels={connectedChannels}
+            connectedChannelIdsWithSession={connectedChannelIdsWithSession}
             hasAccessToken={hasAccessToken}
             authLoading={authLoading}
             authError={authError}
@@ -835,9 +1160,18 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
             broadcastsLoading={broadcastsLoading}
             broadcastTitle={broadcastTitle}
             onBroadcastTitleChange={setBroadcastTitle}
-            onPrivacyChange={(privacy: BroadcastPrivacy) =>
-              handleUpdateSettings({ ...settings, privacyStatus: privacy })
+            onPrivacyChange={(privacyStatus: BroadcastPrivacy) =>
+              persistSettings({ ...settings, privacyStatus })
             }
+            thumbnailPreviewUrl={thumbnailPreviewUrl}
+            thumbnailFileName={thumbnailFileName}
+            thumbnailCompressed={thumbnailCompressed}
+            thumbnailUploading={thumbnailUploading}
+            thumbnailStatus={thumbnailStatus}
+            thumbnailError={thumbnailError}
+            onSelectThumbnail={(file) => void handleSelectThumbnail(file)}
+            onClearThumbnail={handleClearThumbnail}
+            onUploadThumbnailNow={() => void handleUploadThumbnailNow()}
             chatState={chatState}
             chatStatusText={chatStatusText}
             chatLogs={chatLogs}
@@ -846,6 +1180,8 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
             previewIframeRef={previewIframeRef}
             onConnectYouTube={handleConnectYouTube}
             onConnectYouTubeBrowser={handleConnectYouTubeBrowser}
+            onSwitchChannel={handleSwitchChannel}
+            onRemoveChannel={handleRemoveChannel}
             onStartStream={handleStartStream}
             onStopStream={handleStopStream}
             onRefreshBroadcasts={() => void refreshBroadcasts()}
@@ -853,7 +1189,7 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
             onRetryChat={handleRetryChat}
             onConnectChatByUrl={handleConnectChatByUrl}
             onOpenGameLibrary={() => setActiveTab('library')}
-            onOpenGameStudio={() => setInGameStudio(true)}
+            onOpenGameStudio={() => setStudioGameId(selectedGame.id)}
           />
         )}
 
@@ -861,7 +1197,7 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
           <DiagnosticsView
             capabilities={capabilities}
             recoveryEvents={recoveryEvents}
-            onRequestBatteryExemption={handleRequestBattery}
+            onRequestBatteryExemption={handleRequestBatteryExemption}
             onRequestNotifications={handleRequestNotifications}
             onClearLog={() => setRecoveryEvents([])}
           />
@@ -873,20 +1209,26 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
             selectedGame={selectedGame}
             authUser={authUser}
             channel={channel}
+            connectedChannels={connectedChannels}
+            connectedChannelIdsWithSession={connectedChannelIdsWithSession}
+            isNative={capabilities.isNative}
             hasAccessToken={hasAccessToken}
             authLoading={authLoading}
-            onUpdateSettings={handleUpdateSettings}
+            onUpdateSettings={persistSettings}
             onConnectYouTube={handleConnectYouTube}
+            onConnectYouTubeBrowser={handleConnectYouTubeBrowser}
+            onSwitchChannel={handleSwitchChannel}
+            onRemoveChannel={handleRemoveChannel}
             onDisconnectYouTube={handleDisconnectYouTube}
-            onOpenGameStudio={() => setInGameStudio(true)}
+            onOpenGameStudio={() => setStudioGameId(selectedGame.id)}
           />
         )}
       </main>
 
-      {/* Mobile Bottom Tab Bar (Thumb-Zone Ergonomics, <= 15% Viewport Cap) */}
+      {/* Mobile bottom tab bar */}
       <nav
+        className="fixed right-0 bottom-0 left-0 z-30 flex h-16 items-center justify-around border-t border-zinc-800 bg-[#09090b]/95 px-2 backdrop-blur-md md:hidden"
         aria-label="Mobile navigation"
-        className="fixed right-0 bottom-0 left-0 z-30 grid h-16 grid-cols-4 border-t border-zinc-800/90 bg-[#09090b]/95 backdrop-blur-sm md:hidden"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -896,14 +1238,12 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex min-h-[44px] cursor-pointer flex-col items-center justify-center gap-1 transition-colors ${
+              className={`flex flex-1 cursor-pointer flex-col items-center justify-center gap-1 py-1.5 text-[11px] font-medium ${
                 active ? 'text-white' : 'text-zinc-500'
               }`}
             >
-              <Icon className="h-[18px] w-[18px]" />
-              <span className="text-[11px] font-medium whitespace-nowrap">
-                {item.id === 'broadcast' && isLive ? 'Live' : item.label}
-              </span>
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
             </button>
           );
         })}
@@ -911,3 +1251,5 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
     </div>
   );
 }
+
+export default App;
