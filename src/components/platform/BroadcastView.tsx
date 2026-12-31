@@ -1,0 +1,834 @@
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Play,
+  RefreshCw,
+  Square,
+  VolumeX,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { ResolvedStreamProfile, formatDurationHms } from '../../games/registry';
+import {
+  ActiveBroadcastInfo,
+  AppSettings,
+  BroadcastPrivacy,
+  GameManifest,
+  LiveStreamMetrics,
+  NativeCapabilities,
+  YouTubeChannelInfo,
+} from '../../games/types';
+import { YouTubeBroadcastSummary } from '../../services/youtube';
+import { ChatLogEntry } from '../../types/studio';
+import { GoogleSignInButton } from './GoogleSignInButton';
+
+interface BroadcastViewProps {
+  projectId: string;
+  selectedGame: GameManifest;
+  resolvedProfile: ResolvedStreamProfile;
+  settings: AppSettings;
+  capabilities: NativeCapabilities;
+  metrics: LiveStreamMetrics;
+  authUser: { displayName?: string | null; email?: string | null } | null;
+  channel: YouTubeChannelInfo | null;
+  hasAccessToken: boolean;
+  authLoading: boolean;
+  authError: string | null;
+  authErrorCode?: string | null;
+  activeBroadcast: ActiveBroadcastInfo | null;
+  availableBroadcasts: YouTubeBroadcastSummary[];
+  broadcastsLoading: boolean;
+  broadcastTitle: string;
+  onBroadcastTitleChange: (title: string) => void;
+  onPrivacyChange: (privacy: BroadcastPrivacy) => void;
+  chatState: 'idle' | 'resolving' | 'polling' | 'error';
+  chatStatusText: string;
+  chatLogs: ChatLogEntry[];
+  streamError: string | null;
+  isStarting: boolean;
+  previewIframeRef: React.RefObject<HTMLIFrameElement | null>;
+  onConnectYouTube: () => void;
+  onStartStream: () => void;
+  onStopStream: () => void;
+  onRefreshBroadcasts: () => void;
+  onAttachBroadcast: (broadcast: YouTubeBroadcastSummary) => void;
+  onRetryChat: () => void;
+  onConnectChatByUrl: (videoUrl: string) => void;
+  onOpenGameLibrary: () => void;
+  onOpenGameStudio: () => void;
+}
+
+function AuthErrorHelp({
+  projectId,
+  authError,
+  authErrorCode,
+}: {
+  projectId: string;
+  authError: string;
+  authErrorCode?: string | null;
+}) {
+  const isAccessDenied =
+    authErrorCode === 'access_denied' ||
+    authError.toLowerCase().includes('access_denied') ||
+    authError.toLowerCase().includes('testing mode');
+
+  return (
+    <div
+      role="alert"
+      className="space-y-3 rounded-xl border border-red-900/60 bg-red-950/30 px-4 py-3.5 text-xs text-red-200"
+    >
+      <div className="flex items-start gap-2.5">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+        <span className="leading-relaxed">{authError}</span>
+      </div>
+      {isAccessDenied && projectId && (
+        <div className="ml-6 space-y-2 border-t border-red-900/40 pt-2.5 text-[11px] text-zinc-300">
+          <p className="text-zinc-200">How to fix this OAuth block:</p>
+          <ol className="list-decimal space-y-1 pl-4 text-zinc-300">
+            <li>
+              If Google Cloud shows <span className="font-mono text-white">You need additional access</span>{' '}
+              (<span className="font-mono text-white">Starter tier project</span>), click{' '}
+              <span className="text-white">Upgrade</span> at the top of Cloud Console to unlock
+              OAuth Audience settings on <span className="font-mono text-white">{projectId}</span>.
+            </li>
+            <li>
+              Alternatively, create your own free Google Cloud + Firebase project under your Gmail
+              account so you directly own the OAuth consent screen and Test users list.
+            </li>
+            <li>
+              Once you have access, add your Gmail under <span className="text-white">Test users</span>{' '}
+              and enable <span className="text-white">YouTube Data API v3</span>.
+            </li>
+          </ol>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <a
+              href={`https://console.cloud.google.com/auth/audience?project=${encodeURIComponent(projectId)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-medium text-white hover:bg-zinc-900"
+            >
+              <span>Auth Audience</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href="https://console.cloud.google.com/projectcreate"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-medium text-zinc-200 hover:bg-zinc-900"
+            >
+              <span>Create Free Project</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href={`https://console.cloud.google.com/apis/library/youtube.googleapis.com?project=${encodeURIComponent(projectId)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-medium text-zinc-200 hover:bg-zinc-900"
+            >
+              <span>YouTube Data API v3</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        </div>
+      )}
+      {authErrorCode === 'developer_error' && projectId && (
+        <div className="ml-6 space-y-2 border-t border-red-900/40 pt-2.5 text-[11px] text-zinc-300">
+          <p>
+            Open Firebase Console → Project Settings → Your apps →{' '}
+            <span className="font-mono text-white">com.venchy.ytlivestudio</span> and add the
+            debug <span className="font-mono text-white">SHA-1</span> printed in the GitHub Actions
+            build summary, then replace <span className="font-mono text-white">android/app/google-services.json</span>.
+          </p>
+          <a
+            href={`https://console.firebase.google.com/project/${encodeURIComponent(projectId)}/settings/general`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-medium text-white hover:bg-zinc-900"
+          >
+            <span>Open Firebase Project Settings</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function BroadcastView({
+  projectId,
+  selectedGame,
+  resolvedProfile,
+  settings,
+  capabilities,
+  metrics,
+  authUser,
+  channel,
+  hasAccessToken,
+  authLoading,
+  authError,
+  authErrorCode,
+  activeBroadcast,
+  availableBroadcasts,
+  broadcastsLoading,
+  broadcastTitle,
+  onBroadcastTitleChange,
+  onPrivacyChange,
+  chatState,
+  chatStatusText,
+  chatLogs,
+  streamError,
+  isStarting,
+  previewIframeRef,
+  onConnectYouTube,
+  onStartStream,
+  onStopStream,
+  onRefreshBroadcasts,
+  onAttachBroadcast,
+  onRetryChat,
+  onConnectChatByUrl,
+  onOpenGameLibrary,
+  onOpenGameStudio,
+}: BroadcastViewProps) {
+  const [confirmStopOpen, setConfirmStopOpen] = useState(false);
+  const [showLivePreview, setShowLivePreview] = useState(false);
+  const [showUrlChat, setShowUrlChat] = useState(false);
+  const [manualVideoUrl, setManualVideoUrl] = useState('');
+
+  const isStreamingOrBusy =
+    metrics.status === 'live' ||
+    metrics.status === 'initializing' ||
+    metrics.status === 'connecting' ||
+    metrics.status === 'reconnecting' ||
+    metrics.status === 'degraded' ||
+    metrics.status === 'stopping' ||
+    isStarting;
+
+  const statusLabel =
+    metrics.status === 'live'
+      ? capabilities.isNative
+        ? 'LIVE'
+        : 'BROADCAST READY'
+      : metrics.status === 'reconnecting'
+        ? 'RECONNECTING'
+        : metrics.status === 'degraded'
+          ? 'DEGRADED'
+          : metrics.status === 'initializing' || metrics.status === 'connecting' || isStarting
+            ? 'STARTING'
+            : metrics.status === 'stopping'
+              ? 'STOPPING'
+              : metrics.status === 'error'
+                ? 'ERROR'
+                : 'OFFLINE';
+
+  const statusColorClass =
+    metrics.status === 'live'
+      ? capabilities.isNative
+        ? 'text-red-400'
+        : 'text-zinc-200'
+      : metrics.status === 'reconnecting' || metrics.status === 'degraded'
+        ? 'text-amber-400'
+        : metrics.status === 'error'
+          ? 'text-red-400'
+          : 'text-zinc-400';
+
+  const renderLiveChatSection = () => (
+    <section className="rounded-xl border border-zinc-800 bg-[#111113] p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+        <div className="flex items-center gap-2.5">
+          <h2 className="text-sm font-medium text-white">YouTube Live Chat</h2>
+          {chatLogs.length > 0 && (
+            <span className="font-mono-num text-xs text-zinc-500">{chatLogs.length}</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            className={`text-xs ${
+              chatState === 'error'
+                ? 'text-amber-300'
+                : chatState === 'polling'
+                  ? 'text-zinc-300'
+                  : 'text-zinc-400'
+            }`}
+          >
+            {chatState === 'polling' ? 'Listening live' : chatStatusText}
+          </span>
+          {(chatState === 'error' || (hasAccessToken && activeBroadcast && chatState === 'idle')) && (
+            <button
+              type="button"
+              onClick={onRetryChat}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-zinc-700 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-900"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Retry</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowUrlChat((prev) => !prev)}
+            className="cursor-pointer text-[11px] font-medium text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+          >
+            {showUrlChat ? 'Hide URL' : 'Use video URL'}
+          </button>
+        </div>
+      </div>
+
+      {showUrlChat && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!manualVideoUrl.trim()) return;
+            onConnectChatByUrl(manualVideoUrl.trim());
+          }}
+          className="flex flex-col gap-2 border-b border-zinc-800/80 py-3 sm:flex-row"
+        >
+          <input
+            type="text"
+            value={manualVideoUrl}
+            onChange={(e) => setManualVideoUrl(e.target.value)}
+            placeholder="Paste YouTube Live URL or 11-character video ID"
+            className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!hasAccessToken || !manualVideoUrl.trim()}
+            className="cursor-pointer rounded-lg bg-[#fafafa] px-4 py-2 text-xs font-semibold text-[#09090b] whitespace-nowrap transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Read Chat
+          </button>
+        </form>
+      )}
+
+      {chatLogs.length === 0 ? (
+        <p className="py-6 text-center text-xs text-zinc-500">
+          {chatState === 'polling'
+            ? 'Connected to live chat. New messages and commands (!tnt, !meteor, !fly, etc.) appear here automatically.'
+            : 'No messages received yet. Start a broadcast, connect an active stream, or paste a live video URL to read chat.'}
+        </p>
+      ) : (
+        <div className="max-h-[320px] divide-y divide-zinc-800/80 overflow-y-auto">
+          {chatLogs.slice(0, 30).map((entry) => (
+            <div
+              key={entry.id}
+              className="flex items-center justify-between gap-3 py-2.5 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="font-mono-num shrink-0 text-zinc-500">{entry.timestamp}</span>
+                <span className="shrink-0 font-medium text-zinc-200">{entry.username}</span>
+                <span className="truncate text-zinc-400">{entry.message}</span>
+              </div>
+              {entry.command && (
+                <span className="shrink-0 font-mono text-[11px] font-medium text-white">
+                  !{entry.command}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+
+  if (isStreamingOrBusy) {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col gap-4 border-b border-zinc-800 pb-6 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-3">
+              <span className={`font-mono text-xs font-semibold tracking-wider ${statusColorClass}`}>
+                {statusLabel}
+              </span>
+              <span aria-hidden="true" className="text-zinc-700">
+                ·
+              </span>
+              <span className="font-mono-num text-xs text-zinc-400">
+                {formatDurationHms(metrics.uptimeSeconds)}
+              </span>
+              {!capabilities.isNative && (
+                <>
+                  <span aria-hidden="true" className="text-zinc-700">
+                    ·
+                  </span>
+                  <span className="text-xs text-zinc-400">Web Preview Mode</span>
+                </>
+              )}
+            </div>
+            <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
+              {selectedGame.name}
+            </h1>
+            <p className="mt-1 text-xs text-zinc-400">
+              {activeBroadcast?.title || broadcastTitle || selectedGame.defaultBroadcastTitle}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowLivePreview((prev) => !prev)}
+              className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-3.5 text-xs font-medium text-zinc-200 whitespace-nowrap transition-colors hover:bg-zinc-900"
+            >
+              {showLivePreview ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>Hide Preview</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>Preview Frame</span>
+                </>
+              )}
+            </button>
+
+            {activeBroadcast?.watchUrl && (
+              <>
+                <a
+                  href={activeBroadcast.watchUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-3.5 text-xs font-medium text-zinc-200 whitespace-nowrap transition-colors hover:bg-zinc-900"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Watch Page</span>
+                </a>
+                <a
+                  href={`https://studio.youtube.com/video/${encodeURIComponent(activeBroadcast.broadcastId)}/livestreaming`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-3.5 text-xs font-medium text-zinc-200 whitespace-nowrap transition-colors hover:bg-zinc-900"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>YouTube Studio</span>
+                </a>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setConfirmStopOpen(true)}
+              className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#fafafa] px-4 text-xs font-semibold text-[#09090b] whitespace-nowrap transition-opacity hover:opacity-90"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              <span>Stop Stream</span>
+            </button>
+          </div>
+        </div>
+
+        {(streamError || metrics.lastError) && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-amber-900/60 bg-amber-950/20 px-4 py-3 text-xs text-amber-200"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>{streamError || metrics.lastError}</span>
+          </div>
+        )}
+
+        {/* Minimal Broadcast Metrics */}
+        <section className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800 sm:grid-cols-4">
+          <div className="bg-[#111113] p-5">
+            <p className="text-xs text-zinc-400">Duration</p>
+            <p className="font-mono-num mt-1.5 text-xl font-semibold text-white">
+              {formatDurationHms(metrics.uptimeSeconds)}
+            </p>
+          </div>
+          <div className="bg-[#111113] p-5">
+            <p className="text-xs text-zinc-400">Output Format</p>
+            <p className="font-mono-num mt-1.5 text-xl font-semibold text-white">
+              {metrics.width}×{metrics.height}
+            </p>
+            <p className="font-mono-num mt-0.5 text-xs text-zinc-500">
+              {metrics.fps} fps · {metrics.bitrateKbps} kbps
+            </p>
+          </div>
+          <div className="bg-[#111113] p-5">
+            <p className="text-xs text-zinc-400">Network</p>
+            <p className="mt-1.5 flex items-center gap-2 text-lg font-semibold text-white capitalize">
+              {metrics.networkState === 'offline' ? (
+                <WifiOff className="h-4 w-4 text-red-400" />
+              ) : (
+                <Wifi className="h-4 w-4 text-zinc-300" />
+              )}
+              <span>{metrics.networkState === 'unknown' ? 'Monitoring' : metrics.networkState}</span>
+            </p>
+            <p className="font-mono-num mt-0.5 text-xs text-zinc-500">
+              {metrics.droppedFrames} dropped · {metrics.reconnectCount} reconnects
+            </p>
+          </div>
+          <div className="bg-[#111113] p-5">
+            <p className="text-xs text-zinc-400">Hidden Execution</p>
+            <p className="mt-1.5 flex items-center gap-2 text-lg font-semibold text-white">
+              <VolumeX className="h-4 w-4 text-zinc-300" />
+              <span>{metrics.audioMutedLocally ? 'Silent' : 'Local On'}</span>
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              {capabilities.isNative
+                ? metrics.virtualDisplayActive
+                  ? 'VirtualDisplay active · screen-off ready'
+                  : 'Preparing VirtualDisplay'
+                : 'Android APK required for RTMP push'}
+            </p>
+          </div>
+        </section>
+
+        {!capabilities.isNative && (
+          <div className="rounded-xl border border-zinc-800 bg-[#111113] px-4 py-3 text-xs leading-relaxed text-zinc-400">
+            Your YouTube broadcast is linked and live chat reading is active right here. Because web
+            browsers cannot send raw RTMP/RTMPS video, open <span className="text-zinc-200">Preview Frame</span>{' '}
+            to watch chat commands trigger the game live—or run the Android APK build for automatic
+            hidden 9:16 video and silent audio streaming.
+          </div>
+        )}
+
+        {/* Hidden by default — user can explicitly toggle preview frame */}
+        {showLivePreview && (
+          <section className="rounded-xl border border-zinc-800 bg-[#111113] p-5">
+            <div className="flex items-center justify-between gap-2 pb-4">
+              <div>
+                <h2 className="text-sm font-medium text-white">Manual Preview Frame</h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Incoming YouTube Live Chat commands trigger directly inside this preview.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenGameStudio}
+                className="cursor-pointer rounded-lg border border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-900 hover:text-white"
+              >
+                Open Interactive View
+              </button>
+            </div>
+            <div className="mx-auto aspect-[9/16] max-h-[460px] overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
+              <iframe
+                ref={previewIframeRef}
+                title={`${selectedGame.name} live preview`}
+                src={selectedGame.entryUrl.replace('audioCapture=native', 'muted=1')}
+                className="h-full w-full border-0"
+              />
+            </div>
+          </section>
+        )}
+
+        {renderLiveChatSection()}
+
+        {/* Stop Confirmation Modal */}
+        {confirmStopOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="stop-stream-title"
+          >
+            <div className="w-full max-w-sm rounded-xl border border-zinc-800 bg-[#111113] p-6">
+              <h2 id="stop-stream-title" className="text-base font-semibold text-white">
+                End Live Stream?
+              </h2>
+              <p className="mt-2 text-sm text-zinc-400">
+                This will stop the hidden game renderer, close the broadcast connection, and end the
+                active YouTube stream.
+              </p>
+              <div className="mt-6 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmStopOpen(false)}
+                  className="cursor-pointer rounded-lg border border-zinc-800 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-900"
+                >
+                  Keep Streaming
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmStopOpen(false);
+                    onStopStream();
+                  }}
+                  className="cursor-pointer rounded-lg bg-[#fafafa] px-4 py-2 text-xs font-semibold text-[#09090b] hover:opacity-90"
+                >
+                  Stop Stream
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="font-mono text-xs text-zinc-500">OFFLINE</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">Broadcast</h1>
+          <p className="mt-1.5 text-sm text-zinc-400">
+            Connect your YouTube account once, verify your game, and press Start Stream. No API
+            keys, stream keys, or RTMP URLs required.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenGameLibrary}
+          className="inline-flex h-9 shrink-0 cursor-pointer items-center rounded-lg border border-zinc-800 px-3.5 text-xs font-medium text-zinc-300 whitespace-nowrap hover:bg-zinc-900 hover:text-white"
+        >
+          Change Game
+        </button>
+      </div>
+
+      {!capabilities.isNative && (
+        <div className="rounded-xl border border-zinc-800 bg-[#111113] px-4 py-3 text-xs leading-relaxed text-zinc-400">
+          Running in web preview. Connecting YouTube, automatic broadcast creation, and live chat
+          detection work directly here. Hidden <span className="text-zinc-200">VirtualDisplay</span>{' '}
+          rendering, silent audio capture, <span className="text-zinc-200">MediaCodec</span> RTMP
+          encoding, and screen-off streaming execute inside the Android APK build.
+        </div>
+      )}
+
+      {authError && (
+        <AuthErrorHelp
+          projectId={projectId}
+          authError={authError}
+          authErrorCode={authErrorCode}
+        />
+      )}
+
+      {streamError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-red-900/60 bg-red-950/30 px-4 py-3 text-xs text-red-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+          <span>{streamError}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Main Setup & Start Action */}
+        <section className="space-y-6 rounded-xl border border-zinc-800 bg-[#111113] p-6 lg:col-span-7">
+          <div className="flex items-start justify-between gap-4 border-b border-zinc-800 pb-5">
+            <div>
+              <p className="text-xs text-zinc-500">Selected Game</p>
+              <h2 className="mt-1 text-lg font-semibold text-white">{selectedGame.name}</h2>
+              <p className="font-mono-num mt-1 text-xs text-zinc-400">
+                {resolvedProfile.width}×{resolvedProfile.height}
+                <span aria-hidden="true" className="mx-1.5 text-zinc-600">
+                  ·
+                </span>
+                {resolvedProfile.fps} fps
+                <span aria-hidden="true" className="mx-1.5 text-zinc-600">
+                  ·
+                </span>
+                {resolvedProfile.bitrateKbps} kbps
+                <span aria-hidden="true" className="mx-1.5 text-zinc-600">
+                  ·
+                </span>
+                No watermark
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenGameStudio}
+              className="shrink-0 cursor-pointer rounded-lg border border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-300 whitespace-nowrap hover:bg-zinc-900 hover:text-white"
+            >
+              Preview Game
+            </button>
+          </div>
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="broadcast-title" className="block text-xs font-medium text-zinc-300">
+                Broadcast Title
+              </label>
+              <input
+                id="broadcast-title"
+                type="text"
+                value={broadcastTitle}
+                onChange={(e) => onBroadcastTitleChange(e.target.value)}
+                placeholder={selectedGame.defaultBroadcastTitle}
+                maxLength={100}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-zinc-300">Visibility</span>
+              <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-1">
+                {(['public', 'unlisted', 'private'] as BroadcastPrivacy[]).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    onClick={() => onPrivacyChange(option)}
+                    className={`cursor-pointer rounded-md px-3.5 py-1.5 text-xs font-medium capitalize transition-colors ${
+                      settings.privacyStatus === option
+                        ? 'bg-zinc-800 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {option}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-2">
+            {hasAccessToken ? (
+              <button
+                type="button"
+                onClick={onStartStream}
+                disabled={isStarting}
+                className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg bg-[#fafafa] px-6 text-sm font-semibold text-[#09090b] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>{isStarting ? 'Starting Broadcast...' : 'START STREAM'}</span>
+              </button>
+            ) : (
+              <div className="space-y-3">
+                <GoogleSignInButton
+                  onClick={onConnectYouTube}
+                  loading={authLoading}
+                  label="Connect YouTube to Go Live"
+                  fullWidth
+                />
+                <p className="text-center text-xs text-zinc-500">
+                  Authorizes automatic live broadcast creation and chat reading with your Google account.
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right Summary Column */}
+        <section className="space-y-5 rounded-xl border border-zinc-800 bg-[#111113] p-6 lg:col-span-5">
+          <div className="space-y-3 border-b border-zinc-800 pb-5">
+            <h2 className="text-sm font-medium text-white">YouTube Account</h2>
+            {authUser && hasAccessToken ? (
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-zinc-100">
+                  {channel?.title || authUser.displayName || authUser.email}
+                </p>
+                <p className="text-xs text-zinc-400">
+                  {channel?.handle ? `${channel.handle} · ` : ''}Connected for Live broadcasts and chat
+                </p>
+              </div>
+            ) : authUser && !hasAccessToken ? (
+              <div className="space-y-2.5">
+                <p className="text-xs text-zinc-400">
+                  Signed in as {authUser.email}. Re-authorize to refresh your YouTube session.
+                </p>
+                <GoogleSignInButton
+                  onClick={onConnectYouTube}
+                  loading={authLoading}
+                  label="Reconnect YouTube"
+                  size="sm"
+                />
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500">
+                Not connected. Sign in once with Google to manage broadcasts automatically.
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <h2 className="text-sm font-medium text-white">Automatic Stream Pipeline</h2>
+            <dl className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-zinc-400">Orientation</dt>
+                <dd className="font-mono text-zinc-200">9:16 Vertical</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-zinc-400">Resolution &amp; FPS</dt>
+                <dd className="font-mono-num text-zinc-200">
+                  {resolvedProfile.width}×{resolvedProfile.height} @ {resolvedProfile.fps} fps
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-zinc-400">Bitrate Policy</dt>
+                <dd className="font-mono-num text-zinc-200">
+                  {settings.adaptiveBitrate ? 'Adaptive' : 'Fixed'} · {resolvedProfile.bitrateKbps} kbps
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-zinc-400">Local Display</dt>
+                <dd className="text-zinc-200">
+                  {settings.keepGameHidden ? 'Hidden (VirtualDisplay)' : 'Visible'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-zinc-400">Local Speakers</dt>
+                <dd className="text-zinc-200">
+                  {settings.muteLocalSpeakers ? 'Muted (silent PCM tap)' : 'Audible'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-zinc-400">Recovery</dt>
+                <dd className="text-zinc-200">
+                  {settings.autoReconnect ? 'Auto-reconnect & crash restart' : 'Manual'}
+                </dd>
+              </div>
+            </dl>
+            <p className="pt-1 text-[11px] text-zinc-500">{resolvedProfile.reason}</p>
+          </div>
+        </section>
+      </div>
+
+      {/* Existing Broadcasts & Direct Live Chat Reader */}
+      {hasAccessToken && (
+        <section className="rounded-xl border border-zinc-800 bg-[#111113] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+            <div>
+              <h2 className="text-sm font-medium text-white">Existing YouTube Broadcasts</h2>
+              <p className="mt-0.5 text-xs text-zinc-400">
+                Attach live chat reading directly to an active or upcoming stream on your channel.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRefreshBroadcasts}
+              disabled={broadcastsLoading}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-900 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${broadcastsLoading ? 'animate-spin' : ''}`} />
+              <span>{broadcastsLoading ? 'Checking...' : 'Check Active Live'}</span>
+            </button>
+          </div>
+
+          {availableBroadcasts.length === 0 ? (
+            <p className="py-4 text-xs text-zinc-500">
+              {broadcastsLoading
+                ? 'Checking your YouTube channel for active or upcoming broadcasts...'
+                : 'No active or upcoming broadcasts detected. Click START STREAM above to create one automatically.'}
+            </p>
+          ) : (
+            <div className="divide-y divide-zinc-800/80">
+              {availableBroadcasts.map((b) => (
+                <div
+                  key={b.broadcastId}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-zinc-100">{b.title}</p>
+                    <p className="mt-0.5 font-mono text-[11px] text-zinc-500 capitalize">
+                      {b.lifeCycleStatus} · {b.privacyStatus}
+                      {b.liveChatId ? ' · chat ready' : ' · no chat ID'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAttachBroadcast(b)}
+                    className="cursor-pointer rounded-lg bg-[#fafafa] px-3.5 py-1.5 text-xs font-semibold text-[#09090b] hover:opacity-90"
+                  >
+                    Read Live Chat
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {hasAccessToken && renderLiveChatSection()}
+    </div>
+  );
+}

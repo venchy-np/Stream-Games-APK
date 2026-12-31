@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "135919745341",
+    "project_id": "gen-lang-client-0251684339",
+    "storage_bucket": "gen-lang-client-0251684339.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:135919745341:android:e53f9992de77f6ff7fad54",
+        "android_client_info": {
+          "package_name": "com.venchy.streamytlive"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "135919745341-r4u41gg9k35mitqifq48jhcjn35404cs.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAzK6ojSe2jPp0ozTXn4RH-a2ZsCsOFCMk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "135919745341-r4u41gg9k35mitqifq48jhcjn35404cs.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

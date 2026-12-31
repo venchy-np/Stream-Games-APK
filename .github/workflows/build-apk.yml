@@ -1,0 +1,139 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK 36 components
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Android debug keystore for stable SHA-1
+        uses: actions/cache@v5
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Ensure debug keystore exists
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Verify google-services.json matches app package
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("android/app/google-services.json", "utf8"));
+            const pkgs = (cfg.client || []).map(c => c.client_info?.android_client_info?.package_name);
+            console.log("Firebase project:", cfg.project_info?.project_id);
+            console.log("Android packages:", pkgs);
+            if (!pkgs.includes("com.venchy.ytlivestudio")) {
+              throw new Error("google-services.json does not contain package com.venchy.ytlivestudio");
+            }
+          '
+
+      - name: Install project dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Type-check TypeScript
+        run: npm run lint
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build Android APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Stage APK artifact and print signing fingerprints
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/Stream-Live-Games.apk
+          ls -lh release/Stream-Live-Games.apk
+          SHA1=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F': ' '/SHA1:/ {print $2; exit}')
+          SHA256=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F': ' '/SHA256:/ {print $2; exit}')
+          {
+            echo "### Stream Live Games APK Build Summary"
+            echo ""
+            echo "- **Package name:** \`com.venchy.ytlivestudio\`"
+            echo "- **Firebase project:** \`gen-lang-client-0251684339\`"
+            echo "- **Debug SHA-1 (add this to Firebase Console → Android App):** \`$SHA1\`"
+            echo "- **Debug SHA-256:** \`$SHA256\`"
+            echo ""
+            echo "Add the SHA-1 above in Firebase Console under Project Settings → Your apps → \`com.venchy.ytlivestudio\` so native Android YouTube Sign-In works."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: stream-live-games-android-apk
+          path: release/Stream-Live-Games.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release/Stream-Live-Games.apk
+          generate_release_notes: true
