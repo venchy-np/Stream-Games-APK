@@ -406,9 +406,13 @@ class VirtualGameRenderer(
 
         fun disposeWebView() {
             webView?.let { wv ->
-                wv.stopLoading()
-                wv.removeJavascriptInterface("StreamAudioBridge")
-                wv.destroy()
+                try {
+                    wv.stopLoading()
+                    wv.onPause()
+                    wv.loadUrl("about:blank")
+                    wv.removeJavascriptInterface("StreamAudioBridge")
+                    wv.destroy()
+                } catch (_: Exception) {}
             }
             webView = null
         }

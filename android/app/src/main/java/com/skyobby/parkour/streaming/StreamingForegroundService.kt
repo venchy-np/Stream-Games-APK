@@ -23,8 +23,11 @@ import com.skyobby.parkour.MainActivity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 import kotlin.math.pow
 
@@ -75,6 +78,19 @@ class StreamingForegroundService : Service() {
 
         @Volatile
         var listener: ServiceListener? = null
+
+        @Volatile
+        private var activeInstance: StreamingForegroundService? = null
+
+        fun stopSynchronously(context: Context, timeoutMs: Long = 2500L) {
+            val instance = activeInstance
+            if (instance != null) {
+                instance.requestStopAndAwait(timeoutMs)
+            }
+            try {
+                context.stopService(Intent(context, StreamingForegroundService::class.java))
+            } catch (_: Exception) {}
+        }
     }
 
     interface ServiceListener {
@@ -87,6 +103,8 @@ class StreamingForegroundService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val isStreaming = AtomicBoolean(false)
     private val isStopping = AtomicBoolean(false)
+    private val sessionCounter = AtomicLong(0L)
+    private val stopLock = Any()
 
     private var activeOptions: StreamOptions? = null
     private var startedAtMs: Long = 0L
@@ -126,6 +144,7 @@ class StreamingForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         registerNetworkMonitor()
@@ -198,9 +217,32 @@ class StreamingForegroundService : Service() {
             ACTION_STOP -> {
                 stopPipeline()
                 stopSelf()
+                return START_NOT_STICKY
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    fun requestStopAndAwait(timeoutMs: Long = 2500L) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stopPipeline()
+            stopSelf()
+            return
+        }
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            try {
+                stopPipeline()
+                stopSelf()
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     private fun startPipeline(options: StreamOptions) {
@@ -211,6 +253,7 @@ class StreamingForegroundService : Service() {
             return
         }
 
+        val mySession = sessionCounter.incrementAndGet()
         cancelReconnect()
         isStopping.set(false)
         activeOptions = options
@@ -222,15 +265,23 @@ class StreamingForegroundService : Service() {
         emitMetrics("initializing", null)
 
         worker.execute {
+            if (isStopping.get() || sessionCounter.get() != mySession) return@execute
             try {
                 emitMetrics("connecting", null)
-                rtmpClient = createRtmpClient()
-                rtmpClient.connect(options.rtmpUrl)
+                val client = createRtmpClient()
+                rtmpClient = client
+                client.connect(options.rtmpUrl)
+
+                if (isStopping.get() || sessionCounter.get() != mySession) {
+                    client.close()
+                    return@execute
+                }
 
                 val enc = VideoAudioEncoder(
                     options = options,
-                    rtmpClient = rtmpClient,
+                    rtmpClient = client,
                     onError = { err ->
+                        if (isStopping.get() || sessionCounter.get() != mySession) return@VideoAudioEncoder
                         emitRecovery("error", "encoder", err)
                         if (options.autoReconnect && !isStopping.get()) {
                             scheduleReconnect(err)
@@ -240,6 +291,11 @@ class StreamingForegroundService : Service() {
                     }
                 )
                 enc.prepareAndStart()
+                if (isStopping.get() || sessionCounter.get() != mySession) {
+                    enc.stop()
+                    client.close()
+                    return@execute
+                }
                 encoder = enc
 
                 val surface = enc.getInputSurface()
@@ -251,6 +307,12 @@ class StreamingForegroundService : Service() {
                     onGameCrash = { reason -> handleGameCrash(reason) }
                 )
                 renderer.start(options, surface)
+                if (isStopping.get() || sessionCounter.get() != mySession) {
+                    renderer.stopSync(1500L)
+                    enc.stop()
+                    client.close()
+                    return@execute
+                }
                 virtualRenderer = renderer
 
                 isStreaming.set(true)
@@ -266,6 +328,9 @@ class StreamingForegroundService : Service() {
                 emitMetrics("live", null)
                 startTicker()
             } catch (e: Exception) {
+                if (isStopping.get() || sessionCounter.get() != mySession) {
+                    return@execute
+                }
                 val msg = e.message ?: "Failed to initialize stream pipeline"
                 emitRecovery("error", "service", msg)
                 listener?.onError(msg, options.autoReconnect)
@@ -303,21 +368,30 @@ class StreamingForegroundService : Service() {
         updateNotification("Reconnecting stream (attempt $reconnectCount)...")
 
         cancelReconnect()
+        val expectedSession = sessionCounter.get()
         val task = Runnable {
-            if (isStopping.get()) return@Runnable
+            if (isStopping.get() || sessionCounter.get() != expectedSession) return@Runnable
             worker.execute {
+                if (isStopping.get() || sessionCounter.get() != expectedSession) return@execute
                 try {
                     virtualRenderer?.stopSync(1500L)
                     virtualRenderer = null
                     encoder?.stop()
                     rtmpClient.close()
-                    rtmpClient = createRtmpClient()
-                    rtmpClient.connect(options.rtmpUrl)
+                    if (isStopping.get() || sessionCounter.get() != expectedSession) return@execute
+                    val client = createRtmpClient()
+                    rtmpClient = client
+                    client.connect(options.rtmpUrl)
+                    if (isStopping.get() || sessionCounter.get() != expectedSession) {
+                        client.close()
+                        return@execute
+                    }
 
                     val enc = VideoAudioEncoder(
                         options = options.copy(bitrateKbps = currentBitrateKbps),
-                        rtmpClient = rtmpClient,
+                        rtmpClient = client,
                         onError = { err ->
+                            if (isStopping.get() || sessionCounter.get() != expectedSession) return@VideoAudioEncoder
                             emitRecovery("error", "encoder", err)
                             if (options.autoReconnect && !isStopping.get()) {
                                 scheduleReconnect(err)
@@ -325,6 +399,11 @@ class StreamingForegroundService : Service() {
                         }
                     )
                     enc.prepareAndStart()
+                    if (isStopping.get() || sessionCounter.get() != expectedSession) {
+                        enc.stop()
+                        client.close()
+                        return@execute
+                    }
                     encoder = enc
 
                     val surface = enc.getInputSurface()
@@ -335,6 +414,12 @@ class StreamingForegroundService : Service() {
                             onGameCrash = { crash -> handleGameCrash(crash) }
                         )
                         renderer.start(options, surface)
+                        if (isStopping.get() || sessionCounter.get() != expectedSession) {
+                            renderer.stopSync(1500L)
+                            enc.stop()
+                            client.close()
+                            return@execute
+                        }
                         virtualRenderer = renderer
                     }
 
@@ -343,6 +428,7 @@ class StreamingForegroundService : Service() {
                     updateNotification("LIVE • ${options.width}×${options.height} @ ${options.fps} fps")
                     emitMetrics("live", null)
                 } catch (e: Exception) {
+                    if (isStopping.get() || sessionCounter.get() != expectedSession) return@execute
                     val errMsg = e.message ?: "Reconnect failed"
                     if (reconnectCount < 8 && !isStopping.get()) {
                         scheduleReconnect(errMsg)
@@ -363,26 +449,30 @@ class StreamingForegroundService : Service() {
     }
 
     private fun stopPipeline() {
-        if (isStopping.getAndSet(true)) return
-        isStreaming.set(false)
-        cancelReconnect()
-        stopTicker()
-        emitMetrics("stopping", null)
-        virtualRenderer?.stopSync(1500L)
-        virtualRenderer = null
-        encoder?.stop()
-        encoder = null
-        rtmpClient.close()
-        releaseLocks()
-        emitMetrics("offline", null)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
-        } catch (_: Exception) {}
+        synchronized(stopLock) {
+            isStopping.set(true)
+            sessionCounter.incrementAndGet()
+            isStreaming.set(false)
+            cancelReconnect()
+            stopTicker()
+            emitMetrics("stopping", null)
+            // Close RTMP socket first to unblock any pending connect/write calls immediately
+            rtmpClient.close()
+            virtualRenderer?.stopSync(1500L)
+            virtualRenderer = null
+            encoder?.stop()
+            encoder = null
+            releaseLocks()
+            emitMetrics("offline", null)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     private fun startTicker() {
@@ -621,6 +711,9 @@ class StreamingForegroundService : Service() {
 
     override fun onDestroy() {
         stopPipeline()
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         networkCallback?.let {
             try { connectivityManager?.unregisterNetworkCallback(it) } catch (_: Exception) {}
         }

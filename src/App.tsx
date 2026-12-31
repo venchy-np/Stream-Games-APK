@@ -67,7 +67,7 @@ import {
   signInWithGoogleBrowser,
   signOutGoogle,
   subscribeAuthState,
-  transitionBroadcast,
+  endLiveBroadcast,
   uploadBroadcastThumbnail,
 } from './services/youtube';
 import { ChatLogEntry } from './types/studio';
@@ -258,6 +258,7 @@ function StreamPlatformShell() {
   const thumbnailPreviewRef = useRef<string | null>(null);
   const sleepTriggeredRef = useRef(false);
   const wasStreamingRef = useRef(false);
+  const isStoppingRef = useRef(false);
 
   const channel = useMemo(() => {
     if (connectedChannels.length === 0) return null;
@@ -359,7 +360,9 @@ function StreamPlatformShell() {
         if (active) setMetrics(status);
         cleanup = await subscribeNativeEvents({
           onStatus: (next) => {
-            if (active) setMetrics(next);
+            if (!active) return;
+            if (isStoppingRef.current && next.status !== 'offline') return;
+            setMetrics(next);
           },
           onRecovery: (ev) => {
             if (active) appendRecovery(ev);
@@ -814,6 +817,7 @@ function StreamPlatformShell() {
         description: selectedGame.shortDescription,
         privacyStatus: settings.privacyStatus,
         resolutionHeight: resolvedProfile.height,
+        resolutionWidth: resolvedProfile.width,
         fps: resolvedProfile.fps,
       });
 
@@ -959,6 +963,8 @@ function StreamPlatformShell() {
 
   const handleStopStream = useCallback(
     async (reason?: 'manual' | 'sleep-timer') => {
+      if (isStoppingRef.current) return;
+      isStoppingRef.current = true;
       const isSleepStop = reason === 'sleep-timer';
       wasStreamingRef.current = false;
       stopChatPoller();
@@ -966,34 +972,68 @@ function StreamPlatformShell() {
         window.clearInterval(webUptimeTimerRef.current);
         webUptimeTimerRef.current = null;
       }
-      if (capabilities.isNative) {
-        await stopNativeStream();
-      }
-      if (accessToken && activeBroadcast?.broadcastId) {
-        try {
-          await transitionBroadcast(accessToken, activeBroadcast.broadcastId, 'complete');
-        } catch {
-          // broadcast may already be idle/complete
-        }
-      }
+
       setMetrics((prev) => ({
-        ...INITIAL_METRICS,
-        networkState: prev.networkState,
+        ...prev,
+        status: 'stopping',
       }));
-      sleepTriggeredRef.current = false;
-      setSleepDeadlineSeconds(
-        settings.sleepTimerMinutes > 0 ? normalizeSleepTimerMinutes(settings.sleepTimerMinutes) * 60 : null,
-      );
-      appendRecovery({
-        timestamp: formatShortTime(),
-        severity: 'info',
-        source: 'service',
-        message: isSleepStop
-          ? `Sleep timer reached (${formatSleepTimerLabel(settings.sleepTimerMinutes)}). Stream stopped automatically to protect device.`
-          : 'Stream stopped cleanly.',
-      });
+
+      try {
+        if (capabilities.isNative) {
+          await stopNativeStream();
+        }
+        if (accessToken && activeBroadcast?.broadcastId) {
+          try {
+            await endLiveBroadcast(accessToken, activeBroadcast.broadcastId);
+            setActiveBroadcast(null);
+            void refreshBroadcasts(accessToken);
+          } catch (err) {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : 'Stream disconnected locally, but YouTube did not finish closing the broadcast.';
+            setStreamError(msg);
+            appendRecovery({
+              timestamp: formatShortTime(),
+              severity: 'warning',
+              source: 'youtube',
+              message: msg,
+            });
+          }
+        } else {
+          setActiveBroadcast(null);
+        }
+      } finally {
+        setMetrics((prev) => ({
+          ...INITIAL_METRICS,
+          networkState: prev.networkState,
+        }));
+        sleepTriggeredRef.current = false;
+        setSleepDeadlineSeconds(
+          settings.sleepTimerMinutes > 0
+            ? normalizeSleepTimerMinutes(settings.sleepTimerMinutes) * 60
+            : null,
+        );
+        appendRecovery({
+          timestamp: formatShortTime(),
+          severity: 'info',
+          source: 'service',
+          message: isSleepStop
+            ? `Sleep timer reached (${formatSleepTimerLabel(settings.sleepTimerMinutes)}). Stream stopped automatically to protect device.`
+            : 'Stream stopped cleanly.',
+        });
+        isStoppingRef.current = false;
+      }
     },
-    [accessToken, activeBroadcast, appendRecovery, capabilities.isNative, settings.sleepTimerMinutes, stopChatPoller],
+    [
+      accessToken,
+      activeBroadcast,
+      appendRecovery,
+      capabilities.isNative,
+      refreshBroadcasts,
+      settings.sleepTimerMinutes,
+      stopChatPoller,
+    ],
   );
 
   const handleSleepTimerChange = useCallback(
@@ -1039,13 +1079,20 @@ function StreamPlatformShell() {
       return;
     }
 
-    // If native foreground service stopped on its own (e.g. sleep timer reached while screen off),
+    // If native foreground service stopped on its own (e.g. sleep timer reached while screen off or notification Stop),
     // finish closing the YouTube broadcast and chat poller once UI observes offline.
-    if (wasStreamingRef.current && metrics.status === 'offline') {
+    if (wasStreamingRef.current && metrics.status === 'offline' && !isStoppingRef.current) {
       wasStreamingRef.current = false;
       stopChatPoller();
       if (accessToken && activeBroadcast?.broadcastId) {
-        void transitionBroadcast(accessToken, activeBroadcast.broadcastId, 'complete').catch(() => {});
+        void endLiveBroadcast(accessToken, activeBroadcast.broadcastId)
+          .then(() => {
+            setActiveBroadcast(null);
+            void refreshBroadcasts(accessToken);
+          })
+          .catch(() => {});
+      } else {
+        setActiveBroadcast(null);
       }
       setSleepDeadlineSeconds(
         settings.sleepTimerMinutes > 0 ? normalizeSleepTimerMinutes(settings.sleepTimerMinutes) * 60 : null,
@@ -1057,6 +1104,7 @@ function StreamPlatformShell() {
     handleStopStream,
     metrics.status,
     metrics.uptimeSeconds,
+    refreshBroadcasts,
     settings.sleepTimerMinutes,
     sleepDeadlineSeconds,
     stopChatPoller,

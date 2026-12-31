@@ -6,6 +6,7 @@ import {
   buildRtmpPublishUrl,
   clearAllChannelTokens,
   clearChannelAccessToken,
+  endLiveBroadcast,
   extractChannelId,
   extractVideoId,
   formatGoogleAuthError,
@@ -48,6 +49,8 @@ test('buildRtmpPublishUrl and mapResolutionToYouTube format ingestion endpoints 
   assert.equal(mapResolutionToYouTube(1920), '1080p');
   assert.equal(mapResolutionToYouTube(1080), '1080p');
   assert.equal(mapResolutionToYouTube(1280), '720p');
+  assert.equal(mapResolutionToYouTube(1920, 1080), 'variable');
+  assert.equal(mapResolutionToYouTube(1280, 720), 'variable');
 });
 
 test('parseLiveChatCommand extracts all supported redeem events', () => {
@@ -236,4 +239,63 @@ test('validateThumbnailFile checks image format and size bounds accurately', () 
   assert.equal(validateThumbnailFile({ type: 'image/gif', size: 50_000, name: 'anim.gif' }).ok, false);
   assert.equal(validateThumbnailFile({ type: 'application/pdf', size: 50_000, name: 'doc.pdf' }).ok, false);
   assert.equal(validateThumbnailFile({ type: 'image/jpeg', size: 20 * 1024 * 1024, name: 'huge.jpg' }).ok, false);
+});
+
+test('endLiveBroadcast completes live broadcasts, deletes unstarted ones, and skips already complete', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const calls: Array<{ method: string; url: string }> = [];
+
+    // 1. Live -> complete
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+      calls.push({ method, url });
+      if (method === 'GET') {
+        return new Response(JSON.stringify({ items: [{ status: { lifeCycleStatus: 'live' } }] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ id: 'b1' }), { status: 200 });
+    }) as typeof fetch;
+
+    const resLive = await endLiveBroadcast('tok', 'b1');
+    assert.deepEqual(resLive, { ended: true, action: 'completed' });
+    assert.ok(calls.some((c) => c.method === 'POST' && c.url.includes('broadcastStatus=complete')));
+
+    // 2. Ready (never went live) -> DELETE
+    calls.length = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+      calls.push({ method, url });
+      if (method === 'GET') {
+        return new Response(JSON.stringify({ items: [{ status: { lifeCycleStatus: 'ready' } }] }), {
+          status: 200,
+        });
+      }
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+
+    const resReady = await endLiveBroadcast('tok', 'b2');
+    assert.deepEqual(resReady, { ended: true, action: 'deleted' });
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.includes('id=b2')));
+
+    // 3. Already complete -> no-op
+    calls.length = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+      calls.push({ method, url });
+      return new Response(JSON.stringify({ items: [{ status: { lifeCycleStatus: 'complete' } }] }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const resDone = await endLiveBroadcast('tok', 'b3');
+    assert.deepEqual(resDone, { ended: true, action: 'already-complete' });
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

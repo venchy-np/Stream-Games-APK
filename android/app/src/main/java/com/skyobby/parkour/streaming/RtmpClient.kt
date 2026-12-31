@@ -39,6 +39,7 @@ class RtmpClient(
     private var streamId: Int = 1
     private var chunkSizeOut: Int = 4096
     @Volatile private var chunkSizeIn: Int = 128
+    @Volatile private var lastStreamKey: String = ""
 
     fun isConnected(): Boolean = connected.get()
 
@@ -81,6 +82,7 @@ class RtmpClient(
         sendCreateStream(createTxn)
         streamId = waitForCreateStreamResult(createTxn)
 
+        lastStreamKey = parsed.streamKey
         sendPublish(parsed.streamKey)
         waitForPublishStart()
 
@@ -243,15 +245,27 @@ class RtmpClient(
 
     fun close() {
         closing.set(true)
-        connected.set(false)
+        val wasConnected = connected.getAndSet(false)
         synchronized(writeLock) {
-            try { output?.flush() } catch (_: Exception) {}
+            if (wasConnected && output != null) {
+                try {
+                    socket?.soTimeout = 600
+                    if (lastStreamKey.isNotEmpty()) {
+                        sendFcUnpublish(lastStreamKey)
+                    }
+                    sendDeleteStream(streamId)
+                    output?.flush()
+                } catch (_: Exception) {
+                    // Best effort unpublish before socket close
+                }
+            }
             try { output?.close() } catch (_: Exception) {}
             try { input?.close() } catch (_: Exception) {}
             try { socket?.close() } catch (_: Exception) {}
             output = null
             input = null
             socket = null
+            lastStreamKey = ""
         }
         try { readerThread?.interrupt() } catch (_: Exception) {}
         readerThread = null
@@ -323,6 +337,24 @@ class RtmpClient(
         writeAmfString(amf, streamKey)
         writeAmfString(amf, "live")
         sendFlvMessage(csid = 8, typeId = 20, streamId = streamId, timestampMs = 0L, payload = amf.toByteArray())
+    }
+
+    private fun sendFcUnpublish(streamKey: String) {
+        val amf = ByteArrayOutputStream()
+        writeAmfString(amf, "FCUnpublish")
+        writeAmfNumber(amf, 0.0)
+        amf.write(0x05) // null
+        writeAmfString(amf, streamKey)
+        sendFlvMessage(csid = 3, typeId = 20, streamId = 0, timestampMs = 0L, payload = amf.toByteArray())
+    }
+
+    private fun sendDeleteStream(id: Int) {
+        val amf = ByteArrayOutputStream()
+        writeAmfString(amf, "deleteStream")
+        writeAmfNumber(amf, 0.0)
+        amf.write(0x05) // null
+        writeAmfNumber(amf, id.toDouble())
+        sendFlvMessage(csid = 3, typeId = 20, streamId = 0, timestampMs = 0L, payload = amf.toByteArray())
     }
 
     @Throws(IOException::class)

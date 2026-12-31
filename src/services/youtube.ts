@@ -629,7 +629,13 @@ export function buildRtmpPublishUrl(ingestionAddress: string, streamName: string
   return `${cleanAddr}/${cleanKey}`;
 }
 
-export function mapResolutionToYouTube(height: number): '1080p' | '720p' {
+export function mapResolutionToYouTube(
+  height: number,
+  width?: number,
+): '1080p' | '720p' | 'variable' {
+  if (typeof width === 'number' && width > 0 && height > width) {
+    return 'variable';
+  }
   return height >= 1600 || height === 1080 ? '1080p' : '720p';
 }
 
@@ -638,6 +644,7 @@ export interface CreateBroadcastParams {
   description: string;
   privacyStatus: BroadcastPrivacy;
   resolutionHeight: number;
+  resolutionWidth?: number;
   fps: number;
 }
 
@@ -674,7 +681,7 @@ export async function createAndBindLiveBroadcast(
         },
         contentDetails: {
           enableAutoStart: true,
-          enableAutoStop: false,
+          enableAutoStop: true,
           enableDvr: true,
           recordFromStart: true,
           latencyPreference: 'low',
@@ -695,9 +702,15 @@ export async function createAndBindLiveBroadcast(
   const liveChatId =
     typeof broadcast?.snippet?.liveChatId === 'string' ? broadcast.snippet.liveChatId : null;
 
-  // 2. Create the RTMP/RTMPS ingestion stream automatically
-  const ytResolution = mapResolutionToYouTube(params.resolutionHeight);
-  const frameRate = params.fps >= 50 ? '60fps' : '30fps';
+  // 2. Create the RTMP/RTMPS ingestion stream automatically.
+  // Portrait (9:16) streams require resolution='variable' and frameRate='variable' so YouTube detects vertical aspect properly.
+  const isPortrait = Boolean(
+    typeof params.resolutionWidth === 'number' &&
+      params.resolutionWidth > 0 &&
+      params.resolutionHeight > params.resolutionWidth,
+  );
+  const ytResolution = mapResolutionToYouTube(params.resolutionHeight, params.resolutionWidth);
+  const frameRate = isPortrait ? 'variable' : params.fps >= 50 ? '60fps' : '30fps';
   const streamRes = await fetch(
     'https://www.googleapis.com/youtube/v3/liveStreams?part=snippet,cdn,contentDetails',
     {
@@ -781,6 +794,78 @@ export async function transitionBroadcast(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err?.error?.message || `Could not transition broadcast to ${status} (${res.status}).`);
+  }
+}
+
+async function fetchBroadcastLifeCycleStatus(
+  accessToken: string,
+  broadcastId: string,
+): Promise<string | null> {
+  const url = new URL('https://www.googleapis.com/youtube/v3/liveBroadcasts');
+  url.searchParams.set('part', 'status');
+  url.searchParams.set('id', broadcastId);
+  const res = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    return null;
+  }
+  const data = await res.json().catch(() => ({}));
+  const item = Array.isArray(data?.items) ? data.items[0] : null;
+  if (!item) return null;
+  return typeof item?.status?.lifeCycleStatus === 'string' ? item.status.lifeCycleStatus : null;
+}
+
+/**
+ * Ends a YouTube Live broadcast reliably regardless of its current lifecycle state
+ * (complete if live/testing, retry briefly if liveStarting, or delete if never started).
+ */
+export async function endLiveBroadcast(
+  accessToken: string,
+  broadcastId: string,
+): Promise<{ ended: boolean; action: 'completed' | 'deleted' | 'already-complete' }> {
+  const cleanId = broadcastId.trim();
+  if (!cleanId) {
+    return { ended: true, action: 'already-complete' };
+  }
+
+  let status = await fetchBroadcastLifeCycleStatus(accessToken, cleanId);
+  if (status === 'complete' || status === 'revoked') {
+    return { ended: true, action: 'already-complete' };
+  }
+
+  for (let attempt = 0; attempt < 3 && (status === 'liveStarting' || status === 'testStarting'); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    status = await fetchBroadcastLifeCycleStatus(accessToken, cleanId);
+    if (status === 'complete' || status === 'revoked') {
+      return { ended: true, action: 'already-complete' };
+    }
+  }
+
+  if (status === 'ready' || status === 'created') {
+    const delUrl = new URL('https://www.googleapis.com/youtube/v3/liveBroadcasts');
+    delUrl.searchParams.set('id', cleanId);
+    const delRes = await fetch(delUrl.toString(), {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (delRes.ok || delRes.status === 404) {
+      return { ended: true, action: 'deleted' };
+    }
+    const err = await delRes.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `Could not cancel upcoming broadcast (${delRes.status}).`);
+  }
+
+  try {
+    await transitionBroadcast(accessToken, cleanId, 'complete');
+    return { ended: true, action: 'completed' };
+  } catch (err) {
+    if (status === 'testing') {
+      await transitionBroadcast(accessToken, cleanId, 'live');
+      await transitionBroadcast(accessToken, cleanId, 'complete');
+      return { ended: true, action: 'completed' };
+    }
+    throw err;
   }
 }
 

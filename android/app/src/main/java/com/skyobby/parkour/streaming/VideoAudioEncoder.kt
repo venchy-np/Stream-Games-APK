@@ -3,6 +3,7 @@ package com.skyobby.parkour.streaming
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Surface
@@ -14,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Hardware-accelerated H.264 (video/avc) Surface encoder + AAC-LC audio encoder
- * sending synchronized, FLV-compliant frames directly to the RTMP publisher.
+ * sending synchronized, 1.0x realtime-paced FLV frames directly to the RTMP publisher.
  */
 class VideoAudioEncoder(
     private val options: StreamOptions,
@@ -25,7 +26,7 @@ class VideoAudioEncoder(
     private val droppedFrames = AtomicLong(0L)
     private val headerLock = Any()
 
-    private var streamStartMs = 0L
+    private var streamStartNs = 0L
     private var videoCodec: MediaCodec? = null
     private var audioCodec: MediaCodec? = null
     private var inputSurface: Surface? = null
@@ -34,7 +35,7 @@ class VideoAudioEncoder(
     private var audioFeedThread: Thread? = null
     private var audioDrainThread: Thread? = null
 
-    private val pcmQueue = LinkedBlockingQueue<ByteArray>(96)
+    private val pcmQueue = LinkedBlockingQueue<ByteArray>(12)
     @Volatile private var sps: ByteArray? = null
     @Volatile private var pps: ByteArray? = null
     @Volatile private var avcHeaderSent = false
@@ -44,15 +45,18 @@ class VideoAudioEncoder(
 
     fun getDroppedFrames(): Long = droppedFrames.get()
 
-    private fun currentStreamMs(): Long = (SystemClock.elapsedRealtime() - streamStartMs).coerceAtLeast(0L)
+    private fun currentStreamMs(): Long =
+        ((SystemClock.elapsedRealtimeNanos() - streamStartNs) / 1_000_000L).coerceAtLeast(0L)
 
     private fun configureVideoEncoder(): MediaCodec {
         val attempts = listOf(
-            Triple(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR, true),
+            Triple(MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR, true),
+            Triple(MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR, true),
             Triple(MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR, true),
             Triple(0, 0, false)
         )
         var lastError: Exception? = null
+        val repeatUs = (1_000_000L / options.fps.coerceIn(15, 60)).toInt()
         for ((profile, bitrateMode, includeHints) in attempts) {
             var codec: MediaCodec? = null
             try {
@@ -61,6 +65,10 @@ class VideoAudioEncoder(
                     setInteger(MediaFormat.KEY_BIT_RATE, options.bitrateKbps * 1000)
                     setInteger(MediaFormat.KEY_FRAME_RATE, options.fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                    setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, repeatUs)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
                     if (includeHints) {
                         setInteger(MediaFormat.KEY_PROFILE, profile)
                         setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
@@ -108,7 +116,7 @@ class VideoAudioEncoder(
         aCodec.start()
         audioCodec = aCodec
 
-        streamStartMs = SystemClock.elapsedRealtime()
+        streamStartNs = SystemClock.elapsedRealtimeNanos()
         running.set(true)
         rtmpClient.sendMetadata(
             width = options.width,
@@ -182,7 +190,7 @@ class VideoAudioEncoder(
     private fun drainVideoLoop() {
         val codec = videoCodec ?: return
         val bufferInfo = MediaCodec.BufferInfo()
-        var lastPtsMs = 0L
+        var lastPtsMs = -1L
         while (running.get()) {
             try {
                 val idx = codec.dequeueOutputBuffer(bufferInfo, 15_000L)
@@ -203,13 +211,6 @@ class VideoAudioEncoder(
 
                             val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                             val isKeyFrame = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                            val ptsMs = if (isConfig) {
-                                0L
-                            } else {
-                                val raw = currentStreamMs()
-                                lastPtsMs = if (raw < lastPtsMs) lastPtsMs else raw
-                                lastPtsMs
-                            }
 
                             val allNals = parseAnnexBNals(bytes)
                             val videoNals = ArrayList<ByteArray>(allNals.size)
@@ -224,9 +225,17 @@ class VideoAudioEncoder(
                             }
 
                             if (!avcHeaderSent) {
-                                maybeSendAvcHeader(ptsMs)
+                                maybeSendAvcHeader(0L)
                             }
-                            if (!isConfig && videoNals.isNotEmpty() && avcHeaderSent) {
+                            if (!isConfig && videoNals.isNotEmpty() && avcHeaderSent && running.get()) {
+                                var wallMs = currentStreamMs()
+                                val ptsMs = if (lastPtsMs < 0L) wallMs else maxOf(wallMs, lastPtsMs + 1L)
+                                if (ptsMs > wallMs) {
+                                    val waitMs = (ptsMs - wallMs).coerceAtMost(40L)
+                                    try { Thread.sleep(waitMs) } catch (_: InterruptedException) { break }
+                                    wallMs = currentStreamMs()
+                                }
+                                lastPtsMs = ptsMs.coerceAtMost(wallMs.coerceAtLeast(ptsMs))
                                 rtmpClient.sendAvcFrame(videoNals, isKeyFrame, ptsMs)
                             }
                         }
@@ -245,24 +254,37 @@ class VideoAudioEncoder(
 
     private fun feedAudioLoop() {
         val codec = audioCodec ?: return
+        val sampleRate = options.audioSampleRate.coerceAtLeast(16000)
         var sampleCounter = 0L
-        var receivedRealPcm = false
-        // Keep YouTube audio clock continuous even while the hidden game loads or stalls briefly
-        val silenceFrame = ByteArray(1024 * 4) // 1024 stereo 16-bit samples (~21.3ms at 48kHz)
-        val startupTimeoutMs = 42L
-        val activeTimeoutMs = 120L
+        // 1024 stereo 16-bit samples (~21.3ms at 48kHz) keeps audio cadence tightly synced with wall clock
+        val silenceFrame = ByteArray(1024 * 4)
         while (running.get()) {
             try {
-                val timeoutMs = if (receivedRealPcm) activeTimeoutMs else startupTimeoutMs
-                val polled = pcmQueue.poll(timeoutMs, TimeUnit.MILLISECONDS)
-                val pcm = if (polled != null) {
-                    receivedRealPcm = true
-                    polled
-                } else {
-                    silenceFrame
+                val audioTimeMs = (sampleCounter * 1000L) / sampleRate
+                val wallMs = currentStreamMs()
+                // Strict 1.0x realtime rate limit: never feed audio faster than wall clock elapses
+                if (audioTimeMs > wallMs + 15L) {
+                    val sleepMs = (audioTimeMs - wallMs - 10L).coerceIn(1L, 40L)
+                    Thread.sleep(sleepMs)
+                    continue
                 }
+
+                val polled = if (wallMs - audioTimeMs > 45L) {
+                    // Behind wall clock (e.g. muted or loading): catch up smoothly one chunk at a time
+                    pcmQueue.poll() ?: silenceFrame
+                } else {
+                    pcmQueue.poll(21L, TimeUnit.MILLISECONDS) ?: silenceFrame
+                }
+
+                if (!running.get()) break
+
                 var offset = 0
-                while (offset < pcm.size && running.get()) {
+                while (offset < polled.size && running.get()) {
+                    val nowAudioMs = (sampleCounter * 1000L) / sampleRate
+                    val nowWallMs = currentStreamMs()
+                    if (nowAudioMs > nowWallMs + 20L) {
+                        Thread.sleep((nowAudioMs - nowWallMs - 10L).coerceIn(1L, 40L))
+                    }
                     val inIdx = codec.dequeueInputBuffer(15_000L)
                     if (inIdx < 0) continue
                     val inBuf = codec.getInputBuffer(inIdx)
@@ -271,17 +293,19 @@ class VideoAudioEncoder(
                         break
                     }
                     inBuf.clear()
-                    val copyLen = minOf(pcm.size - offset, inBuf.remaining())
+                    val copyLen = minOf(polled.size - offset, inBuf.remaining())
                     if (copyLen <= 0) {
                         codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                         break
                     }
-                    inBuf.put(pcm, offset, copyLen)
-                    val ptsUs = (sampleCounter * 1_000_000L) / options.audioSampleRate.coerceAtLeast(16000)
+                    inBuf.put(polled, offset, copyLen)
+                    val ptsUs = (sampleCounter * 1_000_000L) / sampleRate
                     sampleCounter += copyLen / 4L // stereo 16-bit = 4 bytes/sample
                     codec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, 0)
                     offset += copyLen
                 }
+            } catch (_: InterruptedException) {
+                break
             } catch (_: Exception) {
                 if (!running.get()) break
             }
@@ -291,7 +315,7 @@ class VideoAudioEncoder(
     private fun drainAudioLoop() {
         val codec = audioCodec ?: return
         val bufferInfo = MediaCodec.BufferInfo()
-        var lastPtsMs = 0L
+        var lastPtsMs = -1L
         while (running.get()) {
             try {
                 val idx = codec.dequeueOutputBuffer(bufferInfo, 15_000L)
@@ -324,10 +348,18 @@ class VideoAudioEncoder(
                                         aacHeaderSent = true
                                     }
                                 }
-                            } else if (aacHeaderSent) {
-                                // Use sample-accurate encoder PTS so YouTube receives smooth monotonic AAC timing
+                            } else if (aacHeaderSent && running.get()) {
                                 val encodedMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
-                                val ptsMs = if (encodedMs > lastPtsMs) encodedMs else lastPtsMs + 1L
+                                val ptsMs = if (lastPtsMs < 0L) encodedMs else maxOf(encodedMs, lastPtsMs + 1L)
+                                val wallMs = currentStreamMs()
+                                if (ptsMs > wallMs + 25L) {
+                                    try {
+                                        Thread.sleep((ptsMs - wallMs - 10L).coerceIn(1L, 40L))
+                                    } catch (_: InterruptedException) {
+                                        codec.releaseOutputBuffer(idx, false)
+                                        break
+                                    }
+                                }
                                 lastPtsMs = ptsMs
                                 rtmpClient.sendAacFrame(bytes, ptsMs)
                             }
@@ -400,6 +432,9 @@ class VideoAudioEncoder(
     fun stop() {
         running.set(false)
         pcmQueue.clear()
+        try { videoDrainThread?.interrupt() } catch (_: Exception) {}
+        try { audioFeedThread?.interrupt() } catch (_: Exception) {}
+        try { audioDrainThread?.interrupt() } catch (_: Exception) {}
         try { videoDrainThread?.join(500) } catch (_: Exception) {}
         try { audioFeedThread?.join(500) } catch (_: Exception) {}
         try { audioDrainThread?.join(500) } catch (_: Exception) {}

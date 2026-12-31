@@ -558,15 +558,14 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener,
 
     @PluginMethod
     fun stopStream(call: PluginCall) {
-        val intent = Intent(context, StreamingForegroundService::class.java).apply {
-            action = StreamingForegroundService.ACTION_STOP
+        oauthExecutor.execute {
+            try {
+                StreamingForegroundService.stopSynchronously(context, 2500L)
+            } catch (_: Exception) {
+                // Service may already be stopped
+            }
+            call.resolve(JSObject().apply { put("stopped", true) })
         }
-        try {
-            context.startService(intent)
-        } catch (_: Exception) {
-            // Service may already be stopped
-        }
-        call.resolve(JSObject().apply { put("stopped", true) })
     }
 
     @PluginMethod
