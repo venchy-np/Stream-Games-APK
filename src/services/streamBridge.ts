@@ -20,6 +20,7 @@ export interface StartNativeStreamOptions {
   keepGameHidden: boolean;
   autoReconnect: boolean;
   autoRecoverGame: boolean;
+  sleepTimerSeconds?: number;
 }
 
 export interface NativeStreamEnginePlugin {
@@ -27,7 +28,7 @@ export interface NativeStreamEnginePlugin {
   getStatus(): Promise<LiveStreamMetrics>;
   startStream(options: StartNativeStreamOptions): Promise<{ started: boolean; error?: string }>;
   stopStream(): Promise<{ stopped: boolean }>;
-  updateStreamConfig(options: { bitrateKbps?: number; fps?: number }): Promise<{ updated: boolean }>;
+  updateStreamConfig(options: { bitrateKbps?: number; fps?: number; sleepTimerSeconds?: number }): Promise<{ updated: boolean }>;
   sendChatCommand(options: { command: string; username: string; avatarUrl?: string }): Promise<{ sent: boolean }>;
   sendChatMessage?(options: {
     id: string;
@@ -138,6 +139,7 @@ export async function stopNativeStream(): Promise<{ stopped: boolean }> {
 export async function updateNativeStreamConfig(options: {
   bitrateKbps?: number;
   fps?: number;
+  sleepTimerSeconds?: number;
 }): Promise<{ updated: boolean }> {
   if (!isNativeAndroid()) {
     return { updated: false };

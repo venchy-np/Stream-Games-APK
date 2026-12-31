@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  Clock,
   ExternalLink,
   Eye,
   EyeOff,
@@ -17,7 +18,12 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { ResolvedStreamProfile, formatDurationHms } from '../../games/registry';
+import {
+  ResolvedStreamProfile,
+  SLEEP_TIMER_PRESETS,
+  formatDurationHms,
+  formatSleepTimerLabel,
+} from '../../games/registry';
 import {
   ActiveBroadcastInfo,
   AppSettings,
@@ -52,6 +58,9 @@ interface BroadcastViewProps {
   broadcastTitle: string;
   onBroadcastTitleChange: (title: string) => void;
   onPrivacyChange: (privacy: BroadcastPrivacy) => void;
+  sleepTimerMinutes: number;
+  sleepRemainingSeconds: number | null;
+  onSleepTimerChange: (minutes: number) => void;
   thumbnailPreviewUrl: string | null;
   thumbnailFileName: string | null;
   thumbnailCompressed: boolean;
@@ -240,6 +249,9 @@ export function BroadcastView({
   broadcastTitle,
   onBroadcastTitleChange,
   onPrivacyChange,
+  sleepTimerMinutes,
+  sleepRemainingSeconds,
+  onSleepTimerChange,
   thumbnailPreviewUrl,
   thumbnailFileName,
   thumbnailCompressed,
@@ -272,7 +284,111 @@ export function BroadcastView({
   const [showLivePreview, setShowLivePreview] = useState(false);
   const [showUrlChat, setShowUrlChat] = useState(false);
   const [manualVideoUrl, setManualVideoUrl] = useState('');
+  const [customSleepInput, setCustomSleepInput] = useState(() =>
+    sleepTimerMinutes > 0 && !SLEEP_TIMER_PRESETS.includes(sleepTimerMinutes as 0 | 15 | 30 | 60 | 120)
+      ? String(sleepTimerMinutes)
+      : '45',
+  );
+  const [customSleepOpen, setCustomSleepOpen] = useState(
+    () =>
+      sleepTimerMinutes > 0 &&
+      !SLEEP_TIMER_PRESETS.includes(sleepTimerMinutes as 0 | 15 | 30 | 60 | 120),
+  );
   const thumbnailInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isPresetSelected = (preset: number) => !customSleepOpen && sleepTimerMinutes === preset;
+  const isCustomSelected =
+    customSleepOpen ||
+    (sleepTimerMinutes > 0 &&
+      !SLEEP_TIMER_PRESETS.includes(sleepTimerMinutes as 0 | 15 | 30 | 60 | 120));
+
+  const renderSleepTimerControl = (liveMode = false) => (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300">
+          <Clock className="h-3.5 w-3.5 text-zinc-400" />
+          <span>{liveMode ? 'Auto-Stop Sleep Timer' : 'Sleep Timer'}</span>
+        </span>
+        <span className="font-mono-num text-[11px] text-zinc-400">
+          {liveMode && sleepRemainingSeconds !== null
+            ? `Ends in ${formatDurationHms(sleepRemainingSeconds)}`
+            : sleepTimerMinutes > 0
+              ? `Auto-off after ${formatSleepTimerLabel(sleepTimerMinutes)}`
+              : 'Off'}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex flex-wrap rounded-lg border border-zinc-800 bg-zinc-950 p-1">
+          {SLEEP_TIMER_PRESETS.map((minutes) => (
+            <button
+              key={minutes}
+              type="button"
+              onClick={() => {
+                setCustomSleepOpen(false);
+                onSleepTimerChange(minutes);
+              }}
+              className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                isPresetSelected(minutes)
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {formatSleepTimerLabel(minutes)}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setCustomSleepOpen(true);
+              const parsed = Math.max(1, Math.min(480, Math.round(Number(customSleepInput) || 45)));
+              setCustomSleepInput(String(parsed));
+              onSleepTimerChange(parsed);
+            }}
+            className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              isCustomSelected
+                ? 'bg-zinc-800 text-white'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Custom
+          </button>
+        </div>
+
+        {isCustomSelected && (
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1">
+            <label htmlFor={liveMode ? 'sleep-timer-custom-live' : 'sleep-timer-custom'} className="sr-only">
+              Custom sleep timer minutes
+            </label>
+            <input
+              id={liveMode ? 'sleep-timer-custom-live' : 'sleep-timer-custom'}
+              type="number"
+              min={1}
+              max={480}
+              inputMode="numeric"
+              value={customSleepInput}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setCustomSleepInput(raw);
+                const val = Number(raw);
+                if (Number.isFinite(val) && val >= 1) {
+                  onSleepTimerChange(Math.min(480, Math.round(val)));
+                }
+              }}
+              className="font-mono-num w-14 bg-transparent py-0.5 text-xs text-white focus:outline-none"
+            />
+            <span className="text-[11px] text-zinc-500">min</span>
+          </div>
+        )}
+      </div>
+
+      <p className="text-[11px] text-zinc-500">
+        {sleepTimerMinutes > 0
+          ? 'Automatically ends the broadcast when the timer finishes to prevent device overheating.'
+          : 'Set a duration to automatically stop the stream and protect your device from overheating.'}
+      </p>
+    </div>
+  );
 
   const handleThumbnailInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -523,6 +639,16 @@ export function BroadcastView({
               <span className="font-mono-num text-xs text-zinc-400">
                 {formatDurationHms(metrics.uptimeSeconds)}
               </span>
+              {sleepRemainingSeconds !== null && (
+                <>
+                  <span aria-hidden="true" className="text-zinc-700">
+                    ·
+                  </span>
+                  <span className="font-mono-num text-xs text-zinc-200">
+                    Auto-off {formatDurationHms(sleepRemainingSeconds)}
+                  </span>
+                </>
+              )}
               {capabilities.isNative && activeBroadcast && (
                 <>
                   <span aria-hidden="true" className="text-zinc-700">
@@ -622,6 +748,11 @@ export function BroadcastView({
             <p className="font-mono-num mt-1.5 text-xl font-semibold text-white">
               {formatDurationHms(metrics.uptimeSeconds)}
             </p>
+            {sleepRemainingSeconds !== null && (
+              <p className="font-mono-num mt-0.5 text-xs text-zinc-400">
+                Auto-off in {formatDurationHms(sleepRemainingSeconds)}
+              </p>
+            )}
           </div>
           <div className="bg-[#111113] p-5">
             <p className="text-xs text-zinc-400">Output Format</p>
@@ -660,6 +791,10 @@ export function BroadcastView({
                 : 'Android APK required for RTMP push'}
             </p>
           </div>
+        </section>
+
+        <section className="rounded-xl border border-zinc-800 bg-[#111113] p-5">
+          {renderSleepTimerControl(true)}
         </section>
 
         {!capabilities.isNative && (
@@ -866,6 +1001,10 @@ export function BroadcastView({
             </div>
 
             <div className="border-t border-zinc-800/80 pt-4">
+              {renderSleepTimerControl(false)}
+            </div>
+
+            <div className="border-t border-zinc-800/80 pt-4">
               {renderThumbnailUploader(false)}
             </div>
           </div>
@@ -1062,6 +1201,14 @@ export function BroadcastView({
                 <dt className="text-zinc-400">Recovery</dt>
                 <dd className="text-zinc-200">
                   {settings.autoReconnect ? 'Auto-reconnect & crash restart' : 'Manual'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-zinc-400">Sleep Timer</dt>
+                <dd className="font-mono-num text-zinc-200">
+                  {sleepTimerMinutes > 0
+                    ? `Auto-off (${formatSleepTimerLabel(sleepTimerMinutes)})`
+                    : 'Off'}
                 </dd>
               </div>
             </dl>

@@ -5,6 +5,7 @@ import {
   BGM_VOLUME_BY_PHASE,
   SFX_GAIN_LEVEL,
   SoundEngine,
+  generateAsmrCrackleImpulseSamples,
   midiToHz,
   resolveAssetUrl,
 } from './audio';
@@ -13,6 +14,22 @@ test('midiToHz converts reference notes accurately', () => {
   assert.ok(Math.abs(midiToHz(69) - 440) < 0.001);
   assert.ok(Math.abs(midiToHz(60) - 261.6255) < 0.01);
   assert.ok(Math.abs(midiToHz(81) - 880) < 0.001);
+});
+
+test('generateAsmrCrackleImpulseSamples creates bounded multi-burst crisp crackles', () => {
+  const buf1 = generateAsmrCrackleImpulseSamples(48000, 0.26, 1);
+  const buf2 = generateAsmrCrackleImpulseSamples(48000, 0.26, 2);
+  assert.equal(buf1.length, Math.floor(48000 * 0.26));
+  let maxAbs = 0;
+  let nonZero = 0;
+  for (let i = 0; i < buf1.length; i++) {
+    const a = Math.abs(buf1[i]);
+    if (a > maxAbs) maxAbs = a;
+    if (a > 0.01) nonZero += 1;
+  }
+  assert.ok(maxAbs > 0.2 && maxAbs <= 1.0);
+  assert.ok(nonZero > 40);
+  assert.notEqual(buf1[120], buf2[120]);
 });
 
 test('looped MP3 BGM is configured quietly below boosted SFX gain', () => {

@@ -18,16 +18,16 @@ export function StreamCommandsList({ enabledKinds }: StreamCommandsListProps) {
     <div
       data-testid="stream-commands-list"
       aria-label="Available live chat commands"
-      className="flex w-fit flex-col items-center gap-1.5 pt-0.5"
+      className="flex w-fit flex-col items-center gap-1 pt-0.5 sm:gap-1.5"
     >
       {rows.map((row, rowIndex) => (
-        <div key={rowIndex} className="flex items-center justify-center gap-1.5">
+        <div key={rowIndex} className="flex items-center justify-center gap-1 sm:gap-1.5">
           {row.map((kind) => {
             const meta = REDEEM_META[kind];
             return (
               <span
                 key={kind}
-                className="rounded-lg border border-white/25 px-2.5 py-1 text-[11px] leading-none font-bold tracking-tight whitespace-nowrap text-white shadow-[0_3px_10px_rgba(12,24,48,0.22)]"
+                className="rounded-md border border-white/25 px-1.5 py-0.5 text-[9.5px] leading-none font-bold tracking-tight whitespace-nowrap text-white shadow-[0_3px_10px_rgba(12,24,48,0.22)] sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-[11px]"
                 style={{
                   backgroundColor: getCommandChipBackground(meta.accentColor),
                 }}

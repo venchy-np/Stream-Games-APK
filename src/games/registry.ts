@@ -314,6 +314,45 @@ export function formatDurationHms(totalSeconds: number): string {
   return [hrs, mins, secs].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
+export const SLEEP_TIMER_PRESETS = [0, 15, 30, 60, 120] as const;
+export const MAX_SLEEP_TIMER_MINUTES = 480;
+
+export function normalizeSleepTimerMinutes(minutes: number): number {
+  if (!Number.isFinite(minutes) || minutes <= 0) return 0;
+  return Math.max(1, Math.min(MAX_SLEEP_TIMER_MINUTES, Math.round(minutes)));
+}
+
+export function computeSleepRemainingSeconds(
+  targetDurationSeconds: number | null | undefined,
+  uptimeSeconds: number,
+): number | null {
+  if (!targetDurationSeconds || !Number.isFinite(targetDurationSeconds) || targetDurationSeconds <= 0) {
+    return null;
+  }
+  const elapsed = Number.isFinite(uptimeSeconds) ? Math.max(0, uptimeSeconds) : 0;
+  return Math.max(0, Math.ceil(targetDurationSeconds - elapsed));
+}
+
+export function isSleepTimerExpired(
+  targetDurationSeconds: number | null | undefined,
+  uptimeSeconds: number,
+): boolean {
+  if (!targetDurationSeconds || !Number.isFinite(targetDurationSeconds) || targetDurationSeconds <= 0) {
+    return false;
+  }
+  return uptimeSeconds >= targetDurationSeconds;
+}
+
+export function formatSleepTimerLabel(minutes: number): string {
+  const safe = normalizeSleepTimerMinutes(minutes);
+  if (safe === 0) return 'Off';
+  const hrs = Math.floor(safe / 60);
+  const remMins = safe % 60;
+  if (hrs > 0 && remMins === 0) return `${hrs}h`;
+  if (hrs > 0) return `${hrs}h ${remMins}m`;
+  return `${safe}m`;
+}
+
 export function computeBackoffDelayMs(attempt: number): number {
   const clamped = Math.max(1, Math.min(6, Math.floor(attempt)));
   return Math.min(30000, 1000 * Math.pow(2, clamped));

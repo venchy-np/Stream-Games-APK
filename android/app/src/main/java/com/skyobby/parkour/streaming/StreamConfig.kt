@@ -14,7 +14,8 @@ data class StreamOptions(
     val muteLocalSpeakers: Boolean = true,
     val keepGameHidden: Boolean = true,
     val autoReconnect: Boolean = true,
-    val autoRecoverGame: Boolean = true
+    val autoRecoverGame: Boolean = true,
+    val sleepTimerSeconds: Int = 0
 )
 
 data class StreamMetricsSnapshot(

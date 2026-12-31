@@ -431,3 +431,99 @@ export function createMeteorTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Generates a crisp radiating sugar/chocolate-glaze fracture decal with delicate
+ * branching cracks and subtle crystalline glints for smooth ASMR platform landings.
+ */
+export function createCrackleDecalTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+
+  // Soft translucent ice-glaze center glow that gently fades before edges
+  const glow = ctx.createRadialGradient(128, 128, 2, 128, 128, 108);
+  glow.addColorStop(0.0, 'rgba(255, 255, 255, 0.56)');
+  glow.addColorStop(0.28, 'rgba(224, 242, 254, 0.24)');
+  glow.addColorStop(0.72, 'rgba(224, 242, 254, 0.05)');
+  glow.addColorStop(1.0, 'rgba(224, 242, 254, 0.0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 256, 256);
+
+  let seed = 7721;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // 10 jagged radiating fracture ribs with delicate forked sub-cracks
+  const mainCount = 10;
+  for (let i = 0; i < mainCount; i++) {
+    const baseAngle = (i / mainCount) * Math.PI * 2 + (rand() - 0.5) * 0.24;
+    const totalLen = 68 + rand() * 44;
+    const steps = 4;
+
+    let cx = 128 + Math.cos(baseAngle) * 5;
+    let cy = 128 + Math.sin(baseAngle) * 5;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.lineWidth = i % 2 === 0 ? 3.2 : 2.3;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const jitterAngle = baseAngle + (rand() - 0.5) * 0.34;
+      const stepDist = (totalLen / steps) * (0.82 + rand() * 0.34);
+      const nx = cx + Math.cos(jitterAngle) * stepDist;
+      const ny = cy + Math.sin(jitterAngle) * stepDist;
+      ctx.lineTo(nx, ny);
+
+      // Fork a crisp side crack at mid-steps
+      if (s === 2 || (s === 3 && i % 2 === 0)) {
+        const branchAngle = jitterAngle + (s % 2 === 0 ? 1 : -1) * (0.45 + rand() * 0.38);
+        const branchLen = 16 + rand() * 20;
+        const bx = nx + Math.cos(branchAngle) * branchLen;
+        const by = ny + Math.sin(branchAngle) * branchLen;
+        ctx.save();
+        ctx.strokeStyle = `rgba(235, 248, 255, ${0.84 - t * 0.25})`;
+        ctx.lineWidth = 1.65;
+        ctx.beginPath();
+        ctx.moveTo(nx, ny);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      cx = nx;
+      cy = ny;
+    }
+    ctx.stroke();
+  }
+
+  // Tiny crisp concentric hairline ring fracture + crystalline shard dots
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(128, 128, 34, 0, Math.PI * 2);
+  ctx.stroke();
+
+  for (let d = 0; d < 18; d++) {
+    const a = rand() * Math.PI * 2;
+    const r = 18 + rand() * 82;
+    const px = 128 + Math.cos(a) * r;
+    const py = 128 + Math.sin(a) * r;
+    const sz = 1.5 + rand() * 2.4;
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.55 + rand() * 0.4})`;
+    ctx.beginPath();
+    ctx.arc(px, py, sz, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}

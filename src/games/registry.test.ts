@@ -5,8 +5,12 @@ import {
   FLIGHT_OF_NATIONS_MANIFEST,
   SKY_OBBY_MANIFEST,
   computeBackoffDelayMs,
+  computeSleepRemainingSeconds,
   formatDurationHms,
+  formatSleepTimerLabel,
+  isSleepTimerExpired,
   isValidGameEntryUrl,
+  normalizeSleepTimerMinutes,
   parseCommandsText,
   sanitizeGameId,
   selectOptimalStreamProfile,
@@ -125,4 +129,24 @@ test('helpers sanitize IDs, parse commands, format duration, and cap backoff del
   assert.equal(computeBackoffDelayMs(1), 2000);
   assert.equal(computeBackoffDelayMs(3), 8000);
   assert.equal(computeBackoffDelayMs(10), 30000);
+});
+
+test('sleep timer helpers normalize minutes, format labels, compute countdown, and detect expiry', () => {
+  assert.equal(normalizeSleepTimerMinutes(0), 0);
+  assert.equal(normalizeSleepTimerMinutes(-5), 0);
+  assert.equal(normalizeSleepTimerMinutes(45.4), 45);
+  assert.equal(normalizeSleepTimerMinutes(999), 480);
+
+  assert.equal(formatSleepTimerLabel(0), 'Off');
+  assert.equal(formatSleepTimerLabel(15), '15m');
+  assert.equal(formatSleepTimerLabel(60), '1h');
+  assert.equal(formatSleepTimerLabel(90), '1h 30m');
+
+  assert.equal(computeSleepRemainingSeconds(0, 120), null);
+  assert.equal(computeSleepRemainingSeconds(900, 120), 780);
+  assert.equal(computeSleepRemainingSeconds(900, 950), 0);
+
+  assert.equal(isSleepTimerExpired(0, 99999), false);
+  assert.equal(isSleepTimerExpired(900, 899), false);
+  assert.equal(isSleepTimerExpired(900, 900), true);
 });

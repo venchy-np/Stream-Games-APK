@@ -24,6 +24,42 @@ export function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+/**
+ * Synthesizes sparse multi-grain ASMR chocolate/sugar-glaze fracture impulses
+ * matching a fast primary shell snap followed by tapering crunchy micro-pops.
+ */
+export function generateAsmrCrackleImpulseSamples(
+  sampleRate: number,
+  durationSec = 0.26,
+  seed = 1,
+): Float32Array {
+  const safeRate = Math.max(8000, Math.round(sampleRate));
+  const len = Math.max(1, Math.floor(safeRate * durationSec));
+  const data = new Float32Array(len);
+  let s = (Math.abs(Math.floor(seed)) + 1) * 48271;
+  const rand = () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+
+  // Discrete shell fracture grains across 0..240ms
+  const burstTimes = [0.0, 0.008, 0.017, 0.029, 0.044, 0.062, 0.086, 0.115, 0.152, 0.198];
+  for (let g = 0; g < burstTimes.length; g++) {
+    const jitter = g === 0 ? 0 : (rand() - 0.5) * 0.006;
+    const startIdx = Math.max(0, Math.floor((burstTimes[g] + jitter) * safeRate));
+    const grainMs = g < 3 ? 0.006 + rand() * 0.004 : 0.003 + rand() * 0.0045;
+    const grainLen = Math.max(8, Math.floor(grainMs * safeRate));
+    const amp = (g === 0 ? 0.95 : 0.72 * Math.pow(0.84, g)) * (0.8 + rand() * 0.35);
+
+    for (let i = 0; i < grainLen && startIdx + i < len; i++) {
+      const env = Math.exp((-i / grainLen) * 5.2);
+      const crisp = rand() * 2 - 1;
+      data[startIdx + i] = Math.max(-1, Math.min(1, data[startIdx + i] + crisp * env * amp));
+    }
+  }
+  return data;
+}
+
 interface StreamAudioBridgeGlobal {
   StreamAudioBridge?: {
     onPcmFrame?: (base64Pcm: string, sampleRate: number, channels: number) => void;
@@ -63,6 +99,8 @@ export class SoundEngine {
   private bgmElement: HTMLAudioElement | null = null;
   private bgmMediaSource: MediaElementAudioSourceNode | null = null;
   private customBgmUrl: string | null = null;
+  private crackleBuffers: AudioBuffer[] = [];
+  private crackleIdx = 0;
   private muted = false;
   private volumePercent = 80;
   private musicPhase: GamePhase | 'title' = 'playing';
@@ -408,10 +446,65 @@ export class SoundEngine {
     this.playTone(midiToHz(base + 7), midiToHz(base + 19), 0.11, 0.08, 'sine', 0.02);
   }
 
+  private ensureCrackleBuffers(): AudioBuffer[] {
+    if (!this.ctx) return [];
+    if (this.crackleBuffers.length > 0) return this.crackleBuffers;
+    const rate = this.ctx.sampleRate || 48000;
+    for (let v = 0; v < 4; v++) {
+      const samples = generateAsmrCrackleImpulseSamples(rate, 0.26, v + 1);
+      const buf = this.ctx.createBuffer(1, samples.length, rate);
+      buf.getChannelData(0).set(samples);
+      this.crackleBuffers.push(buf);
+    }
+    return this.crackleBuffers;
+  }
+
+  private playAsmrCrackle(intensity: number, jumpCount: number): void {
+    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    const buffers = this.ensureCrackleBuffers();
+    if (buffers.length === 0) return;
+
+    const buf = buffers[(jumpCount + this.crackleIdx++) % buffers.length];
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.94 + ((jumpCount * 37 + this.crackleIdx * 19) % 15) * 0.012;
+
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 950;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'peaking';
+    bp.frequency.value = 3300 + (jumpCount % 4) * 280;
+    bp.Q.value = 1.3;
+    bp.gain.value = 7.5;
+
+    const gain = this.ctx.createGain();
+    const t0 = this.ctx.currentTime;
+    const peak = Math.min(0.75, 0.48 * intensity);
+    gain.gain.setValueAtTime(peak, t0);
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.27);
+
+    src.connect(hp);
+    hp.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.sfxBus);
+    src.start(t0);
+    src.stop(t0 + 0.28);
+
+    // Subtle sparkly sugar-shell micro-pops layered into the crackle tail
+    const basePop = 2250 + (jumpCount % 5) * 240;
+    this.playTone(basePop, 620, 0.018, 0.095 * intensity, 'triangle', 0.002);
+    this.playTone(basePop * 1.24, 780, 0.015, 0.068 * intensity, 'sine', 0.034);
+    this.playTone(basePop * 1.42, 920, 0.014, 0.052 * intensity, 'sine', 0.088);
+  }
+
   public playLand(intensity = 0.7, jumpCount = 0): void {
-    const note = 50 + (jumpCount % 5) * 2;
-    this.playTone(midiToHz(note), midiToHz(note - 7), 0.09, 0.16 * intensity, 'sine');
-    this.playNoise(0.05, 900, 0.12 * intensity);
+    const k = Math.max(0.45, Math.min(1.15, intensity));
+    const note = 46 + (jumpCount % 5) * 2;
+    // Soft cushioned jelly body thump underneath the crisp glaze crackle
+    this.playTone(midiToHz(note), midiToHz(note - 8), 0.095, 0.14 * k, 'sine');
+    this.playAsmrCrackle(k, jumpCount);
   }
 
   public playBounce(): void {
@@ -496,6 +589,7 @@ export class SoundEngine {
 
   public dispose(): void {
     this.bgmLoadSeq += 1;
+    this.crackleBuffers = [];
     this.stopBgmBufferSource();
     this.bgmBuffer = null;
     this.bgmLoadingUrl = null;

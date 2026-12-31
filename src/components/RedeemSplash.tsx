@@ -212,7 +212,7 @@ export const RedeemSplash = memo(function RedeemSplash({ toast }: RedeemSplashPr
       data-testid="redeem-splash"
       role="status"
       aria-live="polite"
-      className="animate-redeem pointer-events-none fixed top-[26%] right-2.5 z-20 sm:right-4"
+      className="animate-redeem pointer-events-none fixed top-[22%] right-2.5 z-20 sm:right-4"
     >
       <div className="relative flex origin-right scale-[0.82] items-center gap-2 rounded-xl border border-white/20 bg-[rgba(24,33,48,0.91)] px-3 py-1.5 shadow-[0_8px_22px_rgba(12,24,48,0.32)] sm:scale-[0.86]">
         {/* Crisp tiny comic pop ticks */}

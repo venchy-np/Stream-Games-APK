@@ -133,6 +133,7 @@ export interface AppSettings {
   autoRecoverGame: boolean;
   adaptiveBitrate: boolean;
   batteryNoticeDismissed: boolean;
+  sleepTimerMinutes: number;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -144,4 +145,5 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoRecoverGame: true,
   adaptiveBitrate: true,
   batteryNoticeDismissed: false,
+  sleepTimerMinutes: 0,
 };

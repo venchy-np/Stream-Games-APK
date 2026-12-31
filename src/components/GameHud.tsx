@@ -47,14 +47,17 @@ export const GameHud = memo(function GameHud({
   }
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
-      {/* Top perimeter row: clean stream output — NO pause, restart, mute, or stream buttons */}
-      <div className="flex items-start justify-between gap-2 sm:gap-3">
-        {/* Top-Left: Stage card + clustered chat commands list + active buff timers */}
-        <div className="flex flex-col items-start gap-2">
+    <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-between px-2 py-3 sm:px-4">
+      {/* Middle perimeter row: clean stream output — Stage/Commands on middle-left, Most Active on middle-right */}
+      <div className="flex w-full -translate-y-10 items-center justify-between gap-2 sm:-translate-y-6 sm:gap-3">
+        {/* Middle-Left: Stage card + clustered chat commands list + active buff timers */}
+        <div
+          data-testid="hud-middle-left"
+          className="flex flex-col items-start gap-1.5 sm:gap-2"
+        >
           <div
             onPointerUp={handleStagePointerUp}
-            className={`flex min-w-[148px] max-w-[196px] flex-col gap-1 rounded-xl border border-white/80 bg-[rgba(255,255,255,0.92)] px-3 py-1.5 text-[#13284d] shadow-[0_4px_14px_rgba(18,52,112,0.14)] select-none ${
+            className={`flex min-w-[132px] max-w-[144px] flex-col gap-1 rounded-xl border border-white/80 bg-[rgba(255,255,255,0.92)] px-2.5 py-1 text-[#13284d] shadow-[0_4px_14px_rgba(18,52,112,0.14)] select-none sm:min-w-[164px] sm:max-w-[196px] sm:px-3 sm:py-1.5 ${
               onDoubleTapStage ? 'pointer-events-auto' : ''
             }`}
             aria-label={`Stage ${hud.stage}: ${hud.stageName}`}
@@ -105,19 +108,17 @@ export const GameHud = memo(function GameHud({
           )}
         </div>
 
-        {/* Top-Right: Most Active viewer card (based on total commands typed) */}
-        <div className="flex shrink-0 flex-col items-end">
+        {/* Middle-Right: Most Active viewer card (based on total commands typed) */}
+        <div data-testid="hud-middle-right" className="flex shrink-0 flex-col items-end">
           <MostActiveCard user={hud.mostActiveUser} />
         </div>
       </div>
 
-      {/* Transient checkpoint notification banner positioned cleanly beside the Stage/Commands cluster */}
+      {/* Transient checkpoint notification banner positioned cleanly at top-center */}
       {hud.checkpointToast && (
         <div
           key={hud.checkpointToast.id}
-          className={`animate-toast fixed right-3 z-20 flex max-w-[46vw] flex-col items-center rounded-2xl border-2 border-white bg-[#25c95d] px-3 py-1.5 text-center text-white shadow-[0_10px_28px_rgba(16,66,42,0.28)] sm:top-4 sm:right-auto sm:left-1/2 sm:max-w-none sm:-translate-x-1/2 sm:px-5 sm:py-2 ${
-            hud.mostActiveUser ? 'top-[62px]' : 'top-3'
-          }`}
+          className="animate-toast fixed top-3 left-1/2 z-20 flex max-w-[78vw] -translate-x-1/2 flex-col items-center rounded-2xl border-2 border-white bg-[#25c95d] px-4 py-1.5 text-center text-white shadow-[0_10px_28px_rgba(16,66,42,0.28)] sm:top-4 sm:max-w-none sm:px-5 sm:py-2"
           role="status"
           aria-live="polite"
         >

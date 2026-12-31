@@ -10,8 +10,12 @@ import { GameScreen as FlightOfNationsScreen } from './games/flight-of-nations/c
 import type { GameSettings as FlightSettings } from './games/flight-of-nations/types';
 import {
   BUILTIN_GAMES,
+  computeSleepRemainingSeconds,
+  formatSleepTimerLabel,
   getDefaultGame,
   getGameById,
+  isSleepTimerExpired,
+  normalizeSleepTimerMinutes,
   selectOptimalStreamProfile,
 } from './games/registry';
 import {
@@ -36,6 +40,7 @@ import {
   startNativeStream,
   stopNativeStream,
   subscribeNativeEvents,
+  updateNativeStreamConfig,
 } from './services/streamBridge';
 import {
   RawYouTubeChatMessage,
@@ -242,11 +247,17 @@ function StreamPlatformShell() {
   const [chatLogs, setChatLogs] = useState<ChatLogEntry[]>([]);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
+  const [sleepDeadlineSeconds, setSleepDeadlineSeconds] = useState<number | null>(() => {
+    const initial = loadSavedSettings();
+    return initial.sleepTimerMinutes > 0 ? initial.sleepTimerMinutes * 60 : null;
+  });
 
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const pollerRef = useRef<YouTubeChatPoller | null>(null);
   const webUptimeTimerRef = useRef<number | null>(null);
   const thumbnailPreviewRef = useRef<string | null>(null);
+  const sleepTriggeredRef = useRef(false);
+  const wasStreamingRef = useRef(false);
 
   const channel = useMemo(() => {
     if (connectedChannels.length === 0) return null;
@@ -859,6 +870,11 @@ function StreamPlatformShell() {
         startChatPoller({ videoId: created.broadcastId, token: accessToken });
       }
 
+      const configuredSleepSec =
+        settings.sleepTimerMinutes > 0 ? normalizeSleepTimerMinutes(settings.sleepTimerMinutes) * 60 : 0;
+      sleepTriggeredRef.current = false;
+      setSleepDeadlineSeconds(configuredSleepSec > 0 ? configuredSleepSec : null);
+
       if (capabilities.isNative) {
         const gameUrl = `https://localhost/${selectedGame.entryUrl.replace(/^\.\//, '')}`;
         const startRes = await startNativeStream({
@@ -876,6 +892,7 @@ function StreamPlatformShell() {
           keepGameHidden: settings.keepGameHidden,
           autoReconnect: settings.autoReconnect,
           autoRecoverGame: settings.autoRecoverGame,
+          sleepTimerSeconds: configuredSleepSec,
         });
         if (!startRes.started) {
           throw new Error(startRes.error || 'Failed to start Android streaming engine.');
@@ -940,33 +957,110 @@ function StreamPlatformShell() {
     thumbnailContentType,
   ]);
 
-  const handleStopStream = useCallback(async () => {
-    stopChatPoller();
-    if (webUptimeTimerRef.current !== null) {
-      window.clearInterval(webUptimeTimerRef.current);
-      webUptimeTimerRef.current = null;
-    }
-    if (capabilities.isNative) {
-      await stopNativeStream();
-    }
-    if (accessToken && activeBroadcast?.broadcastId) {
-      try {
-        await transitionBroadcast(accessToken, activeBroadcast.broadcastId, 'complete');
-      } catch {
-        // broadcast may already be idle/complete
+  const handleStopStream = useCallback(
+    async (reason?: 'manual' | 'sleep-timer') => {
+      const isSleepStop = reason === 'sleep-timer';
+      wasStreamingRef.current = false;
+      stopChatPoller();
+      if (webUptimeTimerRef.current !== null) {
+        window.clearInterval(webUptimeTimerRef.current);
+        webUptimeTimerRef.current = null;
       }
+      if (capabilities.isNative) {
+        await stopNativeStream();
+      }
+      if (accessToken && activeBroadcast?.broadcastId) {
+        try {
+          await transitionBroadcast(accessToken, activeBroadcast.broadcastId, 'complete');
+        } catch {
+          // broadcast may already be idle/complete
+        }
+      }
+      setMetrics((prev) => ({
+        ...INITIAL_METRICS,
+        networkState: prev.networkState,
+      }));
+      sleepTriggeredRef.current = false;
+      setSleepDeadlineSeconds(
+        settings.sleepTimerMinutes > 0 ? normalizeSleepTimerMinutes(settings.sleepTimerMinutes) * 60 : null,
+      );
+      appendRecovery({
+        timestamp: formatShortTime(),
+        severity: 'info',
+        source: 'service',
+        message: isSleepStop
+          ? `Sleep timer reached (${formatSleepTimerLabel(settings.sleepTimerMinutes)}). Stream stopped automatically to protect device.`
+          : 'Stream stopped cleanly.',
+      });
+    },
+    [accessToken, activeBroadcast, appendRecovery, capabilities.isNative, settings.sleepTimerMinutes, stopChatPoller],
+  );
+
+  const handleSleepTimerChange = useCallback(
+    (minutes: number) => {
+      const safeMinutes = normalizeSleepTimerMinutes(minutes);
+      persistSettings({ ...settings, sleepTimerMinutes: safeMinutes });
+      const activeLive =
+        metrics.status === 'live' ||
+        metrics.status === 'initializing' ||
+        metrics.status === 'connecting' ||
+        metrics.status === 'reconnecting' ||
+        metrics.status === 'degraded';
+      const nextDeadlineSec =
+        safeMinutes > 0
+          ? (activeLive ? metrics.uptimeSeconds : 0) + safeMinutes * 60
+          : null;
+      sleepTriggeredRef.current = false;
+      setSleepDeadlineSeconds(nextDeadlineSec);
+      if (activeLive && capabilities.isNative) {
+        void updateNativeStreamConfig({ sleepTimerSeconds: nextDeadlineSec ?? 0 });
+      }
+    },
+    [capabilities.isNative, metrics.status, metrics.uptimeSeconds, persistSettings, settings],
+  );
+
+  // Enforce broadcast sleep timer automatically across both Web Preview & Android Native
+  useEffect(() => {
+    const active =
+      metrics.status === 'live' ||
+      metrics.status === 'connecting' ||
+      metrics.status === 'reconnecting' ||
+      metrics.status === 'degraded';
+    if (active) {
+      wasStreamingRef.current = true;
+      if (
+        sleepDeadlineSeconds &&
+        !sleepTriggeredRef.current &&
+        isSleepTimerExpired(sleepDeadlineSeconds, metrics.uptimeSeconds)
+      ) {
+        sleepTriggeredRef.current = true;
+        void handleStopStream('sleep-timer');
+      }
+      return;
     }
-    setMetrics((prev) => ({
-      ...INITIAL_METRICS,
-      networkState: prev.networkState,
-    }));
-    appendRecovery({
-      timestamp: formatShortTime(),
-      severity: 'info',
-      source: 'service',
-      message: 'Stream stopped cleanly.',
-    });
-  }, [accessToken, activeBroadcast, appendRecovery, capabilities.isNative, stopChatPoller]);
+
+    // If native foreground service stopped on its own (e.g. sleep timer reached while screen off),
+    // finish closing the YouTube broadcast and chat poller once UI observes offline.
+    if (wasStreamingRef.current && metrics.status === 'offline') {
+      wasStreamingRef.current = false;
+      stopChatPoller();
+      if (accessToken && activeBroadcast?.broadcastId) {
+        void transitionBroadcast(accessToken, activeBroadcast.broadcastId, 'complete').catch(() => {});
+      }
+      setSleepDeadlineSeconds(
+        settings.sleepTimerMinutes > 0 ? normalizeSleepTimerMinutes(settings.sleepTimerMinutes) * 60 : null,
+      );
+    }
+  }, [
+    accessToken,
+    activeBroadcast,
+    handleStopStream,
+    metrics.status,
+    metrics.uptimeSeconds,
+    settings.sleepTimerMinutes,
+    sleepDeadlineSeconds,
+    stopChatPoller,
+  ]);
 
   const handleAttachBroadcast = useCallback(
     (b: YouTubeBroadcastSummary) => {
@@ -1163,6 +1257,9 @@ function StreamPlatformShell() {
             onPrivacyChange={(privacyStatus: BroadcastPrivacy) =>
               persistSettings({ ...settings, privacyStatus })
             }
+            sleepTimerMinutes={settings.sleepTimerMinutes}
+            sleepRemainingSeconds={computeSleepRemainingSeconds(sleepDeadlineSeconds, metrics.uptimeSeconds)}
+            onSleepTimerChange={handleSleepTimerChange}
             thumbnailPreviewUrl={thumbnailPreviewUrl}
             thumbnailFileName={thumbnailFileName}
             thumbnailCompressed={thumbnailCompressed}
@@ -1183,7 +1280,7 @@ function StreamPlatformShell() {
             onSwitchChannel={handleSwitchChannel}
             onRemoveChannel={handleRemoveChannel}
             onStartStream={handleStartStream}
-            onStopStream={handleStopStream}
+            onStopStream={() => void handleStopStream('manual')}
             onRefreshBroadcasts={() => void refreshBroadcasts()}
             onAttachBroadcast={handleAttachBroadcast}
             onRetryChat={handleRetryChat}

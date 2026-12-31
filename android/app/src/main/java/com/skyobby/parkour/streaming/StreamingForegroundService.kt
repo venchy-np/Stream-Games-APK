@@ -39,6 +39,7 @@ class StreamingForegroundService : Service() {
         const val ACTION_START = "com.skyobby.parkour.action.START_STREAM"
         const val ACTION_STOP = "com.skyobby.parkour.action.STOP_STREAM"
         const val ACTION_UPDATE_BITRATE = "com.skyobby.parkour.action.UPDATE_BITRATE"
+        const val ACTION_UPDATE_SLEEP_TIMER = "com.skyobby.parkour.action.UPDATE_SLEEP_TIMER"
         const val ACTION_SEND_COMMAND = "com.skyobby.parkour.action.SEND_COMMAND"
         const val ACTION_SEND_CHAT_MESSAGE = "com.skyobby.parkour.action.SEND_CHAT_MESSAGE"
 
@@ -64,6 +65,7 @@ class StreamingForegroundService : Service() {
         const val EXTRA_KEEP_HIDDEN = "keep_hidden"
         const val EXTRA_AUTO_RECONNECT = "auto_reconnect"
         const val EXTRA_AUTO_RECOVER_GAME = "auto_recover_game"
+        const val EXTRA_SLEEP_TIMER_SECONDS = "sleep_timer_seconds"
 
         private const val CHANNEL_ID = "stream_live_games_channel"
         private const val NOTIFICATION_ID = 4107
@@ -91,6 +93,9 @@ class StreamingForegroundService : Service() {
     private var reconnectCount = 0
     private var gameCrashRecoveries = 0
     private var currentBitrateKbps = 4500
+
+    @Volatile
+    private var sleepDeadlineSeconds: Int = 0
 
     private var rtmpClient = createRtmpClient()
     private var encoder: VideoAudioEncoder? = null
@@ -144,8 +149,10 @@ class StreamingForegroundService : Service() {
                     muteLocalSpeakers = intent.getBooleanExtra(EXTRA_MUTE_LOCAL, true),
                     keepGameHidden = intent.getBooleanExtra(EXTRA_KEEP_HIDDEN, true),
                     autoReconnect = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT, true),
-                    autoRecoverGame = intent.getBooleanExtra(EXTRA_AUTO_RECOVER_GAME, true)
+                    autoRecoverGame = intent.getBooleanExtra(EXTRA_AUTO_RECOVER_GAME, true),
+                    sleepTimerSeconds = intent.getIntExtra(EXTRA_SLEEP_TIMER_SECONDS, 0).coerceAtLeast(0)
                 )
+                sleepDeadlineSeconds = options.sleepTimerSeconds
                 startForegroundWithNotification("Starting broadcast...")
                 startPipeline(options)
             }
@@ -154,6 +161,21 @@ class StreamingForegroundService : Service() {
                 currentBitrateKbps = nextBitrate.coerceIn(1500, 9500)
                 encoder?.updateBitrateKbps(currentBitrateKbps)
                 emitMetrics("live", null)
+            }
+            ACTION_UPDATE_SLEEP_TIMER -> {
+                sleepDeadlineSeconds = intent.getIntExtra(EXTRA_SLEEP_TIMER_SECONDS, 0).coerceAtLeast(0)
+                val opts = activeOptions
+                if (opts != null && isStreaming.get()) {
+                    val baseStatus = "LIVE • ${opts.width}×${opts.height} @ ${opts.fps} fps"
+                    val notifText = if (sleepDeadlineSeconds > 0) {
+                        val uptime = if (startedAtMs > 0) ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L) else 0L
+                        val remMins = (((sleepDeadlineSeconds - uptime).coerceAtLeast(0L)) + 59L) / 60L
+                        "$baseStatus • Auto-off in ${remMins}m"
+                    } else {
+                        baseStatus
+                    }
+                    updateNotification(notifText)
+                }
             }
             ACTION_SEND_COMMAND -> {
                 val kind = intent.getStringExtra(EXTRA_COMMAND_KIND) ?: ""
@@ -232,7 +254,14 @@ class StreamingForegroundService : Service() {
                 virtualRenderer = renderer
 
                 isStreaming.set(true)
-                updateNotification("LIVE • ${options.width}×${options.height} @ ${options.fps} fps")
+                val liveLabel = "LIVE • ${options.width}×${options.height} @ ${options.fps} fps"
+                val notifText = if (sleepDeadlineSeconds > 0) {
+                    val remMins = (sleepDeadlineSeconds + 59) / 60
+                    "$liveLabel • Auto-off in ${remMins}m"
+                } else {
+                    liveLabel
+                }
+                updateNotification(notifText)
                 emitRecovery("info", "service", "VirtualDisplay and encoder started (screen-off capable).")
                 emitMetrics("live", null)
                 startTicker()
@@ -361,6 +390,18 @@ class StreamingForegroundService : Service() {
         val task = object : Runnable {
             override fun run() {
                 if (!isStopping.get() && isStreaming.get()) {
+                    val uptimeSec = if (startedAtMs > 0) {
+                        ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    val deadline = sleepDeadlineSeconds
+                    if (deadline > 0 && uptimeSec >= deadline) {
+                        emitRecovery("info", "service", "Sleep timer reached. Stopping stream automatically to protect device.")
+                        stopPipeline()
+                        stopSelf()
+                        return
+                    }
                     emitMetrics("live", null)
                     mainHandler.postDelayed(this, 1000L)
                 }

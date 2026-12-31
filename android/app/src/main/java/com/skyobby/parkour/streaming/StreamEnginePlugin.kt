@@ -209,6 +209,7 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener,
             putExtra(StreamingForegroundService.EXTRA_KEEP_HIDDEN, call.getBoolean("keepGameHidden") ?: true)
             putExtra(StreamingForegroundService.EXTRA_AUTO_RECONNECT, call.getBoolean("autoReconnect") ?: true)
             putExtra(StreamingForegroundService.EXTRA_AUTO_RECOVER_GAME, call.getBoolean("autoRecoverGame") ?: true)
+            putExtra(StreamingForegroundService.EXTRA_SLEEP_TIMER_SECONDS, call.getInt("sleepTimerSeconds") ?: 0)
         }
 
         try {
@@ -571,6 +572,9 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener,
     @PluginMethod
     fun updateStreamConfig(call: PluginCall) {
         val bitrate = call.getInt("bitrateKbps")
+        val sleepSec = call.getInt("sleepTimerSeconds")
+        var didSend = false
+
         if (bitrate != null) {
             val intent = Intent(context, StreamingForegroundService::class.java).apply {
                 action = StreamingForegroundService.ACTION_UPDATE_BITRATE
@@ -578,13 +582,24 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener,
             }
             try {
                 context.startService(intent)
-                call.resolve(JSObject().apply { put("updated", true) })
+                didSend = true
             } catch (_: Exception) {
-                call.resolve(JSObject().apply { put("updated", false) })
             }
-        } else {
-            call.resolve(JSObject().apply { put("updated", false) })
         }
+
+        if (sleepSec != null) {
+            val intent = Intent(context, StreamingForegroundService::class.java).apply {
+                action = StreamingForegroundService.ACTION_UPDATE_SLEEP_TIMER
+                putExtra(StreamingForegroundService.EXTRA_SLEEP_TIMER_SECONDS, sleepSec)
+            }
+            try {
+                context.startService(intent)
+                didSend = true
+            } catch (_: Exception) {
+            }
+        }
+
+        call.resolve(JSObject().apply { put("updated", didSend) })
     }
 
     @PluginMethod

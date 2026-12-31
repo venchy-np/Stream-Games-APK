@@ -84,9 +84,9 @@ export function MostActiveCard({ user }: MostActiveCardProps) {
       key={user.username.toLowerCase()}
       data-testid="most-active-card"
       aria-label={`Most active user: ${formattedUser} with ${user.count} commands`}
-      className="animate-active-pop flex max-w-[196px] items-center gap-2 rounded-full border border-white/15 bg-[rgba(24,33,48,0.92)] py-1 pr-3.5 pl-1 text-white shadow-[0_8px_22px_rgba(12,24,48,0.32)] sm:gap-2.5 sm:py-1.5 sm:pr-4 sm:pl-1.5"
+      className="animate-active-pop flex max-w-[144px] items-center gap-1.5 rounded-full border border-white/15 bg-[rgba(24,33,48,0.92)] py-1 pr-2.5 pl-1 text-white shadow-[0_8px_22px_rgba(12,24,48,0.32)] sm:max-w-[196px] sm:gap-2.5 sm:py-1.5 sm:pr-4 sm:pl-1.5"
     >
-      <div className="h-8 w-8 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#181f2c] sm:h-9 sm:w-9">
+      <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#181f2c] sm:h-9 sm:w-9">
         {showRealAvatar ? (
           <img
             src={user.avatarUrl}
@@ -103,12 +103,12 @@ export function MostActiveCard({ user }: MostActiveCardProps) {
       <div className="flex min-w-0 flex-col leading-tight">
         <div className="flex items-center gap-1 whitespace-nowrap">
           <FlameBadgeIcon />
-          <span className="text-[10px] font-semibold tracking-tight text-white/80 sm:text-[10.5px]">
+          <span className="text-[9.5px] font-semibold tracking-tight text-white/80 sm:text-[10.5px]">
             Most Active:
           </span>
         </div>
         <span
-          className="truncate text-[12px] font-bold tracking-tight text-white sm:text-[13px]"
+          className="truncate text-[11px] font-bold tracking-tight text-white sm:text-[13px]"
           data-testid="most-active-username"
         >
           {formattedUser}

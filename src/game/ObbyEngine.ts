@@ -30,6 +30,7 @@ import {
   createCloudTexture,
   createConcreteBumpTexture,
   createContactShadowTexture,
+  createCrackleDecalTexture,
   createMeteorTexture,
   createPlasticBumpTexture,
   createPortalGlowTexture,
@@ -63,6 +64,8 @@ interface PlatformRuntime {
   activateFlash: number;
   sinkOffset: number;
   sinkVel: number;
+  cushionScale: number;
+  cushionVel: number;
   ownedDisposables: Array<{ dispose: () => void }>;
 }
 
@@ -90,6 +93,21 @@ interface RippleSlot {
   life: number;
   maxLife: number;
   startScale: number;
+}
+
+interface CrackleSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  platformId: string | null;
+  offsetX: number;
+  offsetZ: number;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  life: number;
+  maxLife: number;
+  targetScale: number;
 }
 
 interface ParticleSlot {
@@ -166,8 +184,9 @@ interface DroneRuntime {
   };
 }
 
-const PARTICLE_POOL_SIZE = 96;
-const RIPPLE_POOL_SIZE = 6;
+const PARTICLE_POOL_SIZE = 128;
+const RIPPLE_POOL_SIZE = 8;
+const CRACKLE_POOL_SIZE = 10;
 const CLOUD_POOL_SIZE = 28;
 
 // Pre-allocated scratch math objects (zero GC in render loop)
@@ -270,6 +289,9 @@ export class ObbyEngine {
   private clouds: CloudInstance[] = [];
   private ripples: RippleSlot[] = [];
   private rippleCursor = 0;
+  private crackles: CrackleSlot[] = [];
+  private crackleCursor = 0;
+  private sharedCrackleTex!: THREE.CanvasTexture;
   private contactShadowMesh: THREE.Mesh;
   private ribbonTrail: RibbonTrail;
   private activeHazards: FallingRedeemRuntime[] = [];
@@ -406,6 +428,7 @@ export class ObbyEngine {
     this.sharedConcreteBump = this.track(createConcreteBumpTexture(maxAniso));
     this.sharedBounceTex = this.track(createBouncePadTexture(maxAniso));
     this.sharedPortalGlowTex = this.track(createPortalGlowTexture());
+    this.sharedCrackleTex = this.track(createCrackleDecalTexture(maxAniso));
 
     this.sharedGrayDeckMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -578,9 +601,10 @@ export class ObbyEngine {
     this.course = buildCourse();
     this.player = createInitialPlayerState(this.course);
 
-    // Build pooled cloud ring, initial streamed platforms/props & ripple rings
+    // Build pooled cloud ring, initial streamed platforms/props, ripple rings & glaze crackle decals
     this.buildClouds();
     this.buildRipples();
+    this.buildCrackles();
     for (const def of this.course.platforms) {
       this.spawnPlatformMesh(def);
     }
@@ -817,6 +841,93 @@ export class ObbyEngine {
     slot.mesh.visible = true;
   }
 
+  private buildCrackles(): void {
+    const crackleGeo = this.track(new THREE.PlaneGeometry(2.25, 2.25));
+    for (let i = 0; i < CRACKLE_POOL_SIZE; i++) {
+      const material = this.track(
+        new THREE.MeshBasicMaterial({
+          map: this.sharedCrackleTex,
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        }),
+      );
+      const mesh = new THREE.Mesh(crackleGeo, material);
+      mesh.rotation.x = -Math.PI * 0.5;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.crackles.push({
+        active: false,
+        mesh,
+        material,
+        platformId: null,
+        offsetX: 0,
+        offsetZ: 0,
+        baseX: 0,
+        baseY: 0,
+        baseZ: 0,
+        life: 0,
+        maxLife: 0.65,
+        targetScale: 1,
+      });
+    }
+  }
+
+  private spawnCrackle(
+    platformId: string | undefined,
+    x: number,
+    y: number,
+    z: number,
+    scale = 1,
+    tintHex = 0xffffff,
+  ): void {
+    const slot = this.crackles[this.crackleCursor];
+    this.crackleCursor = (this.crackleCursor + 1) % CRACKLE_POOL_SIZE;
+    const rt = platformId ? this.platformMap.get(platformId) : undefined;
+    let clampedScale = scale;
+    let cx = x;
+    let cz = z;
+    let cy = y + 0.032;
+
+    if (rt) {
+      const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
+      const maxSpan = Math.min(rt.def.size.x, rt.def.size.z);
+      clampedScale = Math.min(scale, Math.max(0.55, maxSpan / 2.25));
+      const padHalf = clampedScale * 0.85;
+      const maxOffX = Math.max(0, rt.def.size.x * 0.5 - padHalf * 0.45);
+      const maxOffZ = Math.max(0, rt.def.size.z * 0.5 - padHalf * 0.45);
+      slot.platformId = rt.def.id;
+      slot.offsetX = THREE.MathUtils.clamp(x - pose.x, -maxOffX, maxOffX);
+      slot.offsetZ = THREE.MathUtils.clamp(z - pose.z, -maxOffZ, maxOffZ);
+      cx = pose.x + slot.offsetX;
+      cz = pose.z + slot.offsetZ;
+      cy = pose.y + rt.sinkOffset + rt.def.size.y * 0.5 + 0.032;
+    } else {
+      slot.platformId = null;
+      slot.offsetX = 0;
+      slot.offsetZ = 0;
+    }
+
+    slot.active = true;
+    slot.life = 0;
+    slot.maxLife = 0.66;
+    slot.targetScale = clampedScale;
+    slot.baseX = cx;
+    slot.baseY = cy;
+    slot.baseZ = cz;
+    // Blend 75% crisp white + 25% platform tint so cracks gleam softly over every candy hue
+    _colTmp.setHex(tintHex).lerp(new THREE.Color(0xffffff), 0.72);
+    slot.material.color.copy(_colTmp);
+    slot.material.opacity = 0.94;
+    slot.mesh.position.set(cx, cy, cz);
+    slot.mesh.rotation.z = Math.random() * Math.PI * 2;
+    slot.mesh.scale.set(clampedScale * 0.35, clampedScale * 0.35, 1);
+    slot.mesh.visible = true;
+  }
+
   private buildPortalArch(
     parent: THREE.Group,
     width: number,
@@ -955,6 +1066,8 @@ export class ObbyEngine {
       activateFlash: 0,
       sinkOffset: 0,
       sinkVel: 0,
+      cushionScale: 0,
+      cushionVel: 0,
       ownedDisposables,
     };
 
@@ -2508,6 +2621,45 @@ export class ObbyEngine {
     }
   }
 
+  private updateCrackles(dt: number): void {
+    for (let i = 0; i < CRACKLE_POOL_SIZE; i++) {
+      const c = this.crackles[i];
+      if (!c.active) continue;
+      c.life += dt;
+      if (c.life >= c.maxLife) {
+        c.active = false;
+        c.mesh.visible = false;
+        continue;
+      }
+
+      if (c.platformId) {
+        const rt = this.platformMap.get(c.platformId);
+        if (rt) {
+          const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
+          c.mesh.position.set(
+            pose.x + c.offsetX,
+            pose.y + rt.sinkOffset + rt.def.size.y * 0.5 + 0.032,
+            pose.z + c.offsetZ,
+          );
+          if (rt.def.blink && !rt.mainMesh.visible) {
+            c.material.opacity = 0;
+            continue;
+          }
+        }
+      }
+
+      // Smooth snap-open expansion (0 -> 0.085s) followed by silky translucent fade
+      const openT = Math.min(1, c.life / 0.085);
+      const easeOpen = 1 - Math.pow(1 - openT, 3);
+      const s = c.targetScale * (0.42 + easeOpen * 0.62);
+      c.mesh.scale.set(s, s, 1);
+
+      const fadeT = c.life / c.maxLife;
+      const smoothFade = 1 - fadeT * fadeT;
+      c.material.opacity = 0.92 * smoothFade;
+    }
+  }
+
   private updateContactShadow(): void {
     let bestTopY = -Infinity;
     const px = this.player.x;
@@ -2622,11 +2774,12 @@ export class ObbyEngine {
         } else if (ev.type === 'ladder-top') {
           landedOrAdvanced = true;
           this.autoJumpCooldown = this.player.speedBoostTimer > 0 ? 0.05 : 0.16;
-          if (!this.sound.isMuted()) this.sound.playLand(0.5, this.player.jumpCount);
+          if (!this.sound.isMuted()) this.sound.playLand(0.55, this.player.jumpCount);
           this.squashScaleY = 0.82;
           this.squashVel = 0;
+          this.spawnCrackle(ev.platformId, ev.x, ev.y, ev.z, 0.85, 0xfacc15);
           this.spawnRipple(ev.x, ev.y, ev.z, 0xfacc15, 1.0);
-          this.spawnBurst(ev.x, ev.y + 0.1, ev.z, 10, [0xfacc15, 0xffffff], 3.2, 2.1);
+          this.spawnBurst(ev.x, ev.y + 0.1, ev.z, 12, [0xfacc15, 0xffffff, 0xe0f2fe], 3.4, 2.2);
         } else if (ev.type === 'land') {
           landedOrAdvanced = true;
           this.autoJumpCooldown =
@@ -2636,21 +2789,29 @@ export class ObbyEngine {
           this.squashScaleY = 0.74 + (1 - k) * 0.12;
           this.squashVel = 0;
           const skipped = ev.platformsSkipped ?? 0;
+          const rt = ev.platformId ? this.platformMap.get(ev.platformId) : undefined;
+          const platColor = rt?.def.color ?? 0xbae6fd;
+
+          if (rt) {
+            rt.sinkVel = skipped > 0 ? -3.8 : -(2.35 + k * 1.45);
+            rt.cushionVel = skipped > 0 ? 3.2 : 2.15 + k * 1.15;
+          }
+
+          // Smooth ASMR glaze fracture decal + concentric crystalline shockwave & sugar-shell shards
+          this.spawnCrackle(ev.platformId, ev.x, ev.y, ev.z, skipped > 0 ? 1.32 : 0.92 + k * 0.25, platColor);
           this.spawnRipple(ev.x, ev.y, ev.z, skipped > 0 ? 0x4ade80 : 0xffffff, skipped > 0 ? 1.45 : 0.95);
+          this.spawnRipple(ev.x, ev.y + 0.015, ev.z, skipped > 0 ? 0xbbf7d0 : 0xbae6fd, skipped > 0 ? 0.95 : 0.65);
           this.spawnBurst(
             ev.x,
-            ev.y + 0.05,
+            ev.y + 0.06,
             ev.z,
-            skipped > 0 ? 18 : 8,
-            skipped > 0 ? [0x4ade80, 0xbbf7d0, 0xfacc15, 0xffffff] : [0xffffff, 0xe0f2fe],
-            skipped > 0 ? 5.2 : 3.2,
-            skipped > 0 ? 3.2 : 1.4,
+            skipped > 0 ? 22 : 14,
+            skipped > 0
+              ? [0x4ade80, 0xbbf7d0, 0xfacc15, 0xffffff]
+              : [0xffffff, 0xe0f2fe, platColor, 0xbae6fd],
+            skipped > 0 ? 5.4 : 4.1,
+            skipped > 0 ? 3.4 : 2.1,
           );
-
-          if (ev.platformId) {
-            const rt = this.platformMap.get(ev.platformId);
-            if (rt) rt.sinkVel = skipped > 0 ? -3.8 : -2.8;
-          }
           if (k > 0.72) this.camShake = Math.max(this.camShake, 0.22);
         } else if (ev.type === 'bounce') {
           landedOrAdvanced = true;
@@ -2758,20 +2919,45 @@ export class ObbyEngine {
     for (let i = 0; i < this.platformRuntimes.length; i++) {
       const rt = this.platformRuntimes[i];
       const isDynamic = Boolean(rt.def.moving || rt.def.blink);
-      const isSettled = rt.sinkOffset === 0 && rt.sinkVel === 0;
+      const isSettled =
+        rt.sinkOffset === 0 &&
+        rt.sinkVel === 0 &&
+        rt.cushionScale === 0 &&
+        rt.cushionVel === 0;
 
       if (isDynamic || !isSettled) {
         const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
 
         if (!isSettled) {
           // Soft memory-foam ASMR cushion spring back to rest
-          const springSink = -rt.sinkOffset * 180;
-          rt.sinkVel = (rt.sinkVel + springSink * rawDt) * Math.exp(-13 * rawDt);
+          const springSink = -rt.sinkOffset * 175;
+          rt.sinkVel = (rt.sinkVel + springSink * rawDt) * Math.exp(-12.5 * rawDt);
           rt.sinkOffset += rt.sinkVel * rawDt;
-          if (Math.abs(rt.sinkOffset) < 0.0005 && Math.abs(rt.sinkVel) < 0.005) {
+
+          // Matching jelly volume-preserving squash & lateral puff rebound
+          const springSquash = -rt.cushionScale * 195;
+          rt.cushionVel = (rt.cushionVel + springSquash * rawDt) * Math.exp(-11.5 * rawDt);
+          rt.cushionScale = THREE.MathUtils.clamp(rt.cushionScale + rt.cushionVel * rawDt, -0.35, 0.7);
+
+          if (
+            Math.abs(rt.sinkOffset) < 0.0005 &&
+            Math.abs(rt.sinkVel) < 0.005 &&
+            Math.abs(rt.cushionScale) < 0.0008 &&
+            Math.abs(rt.cushionVel) < 0.005
+          ) {
             rt.sinkOffset = 0;
             rt.sinkVel = 0;
+            rt.cushionScale = 0;
+            rt.cushionVel = 0;
           }
+
+          const xzStretch = 1 + rt.cushionScale * 0.055;
+          const yCompress = 1 - rt.cushionScale * 0.11;
+          rt.mainMesh.scale.set(
+            rt.def.size.x * xzStretch,
+            rt.def.size.y * yCompress,
+            rt.def.size.z * xzStretch,
+          );
         }
 
         rt.group.position.set(pose.x, pose.y + rt.sinkOffset, pose.z);
@@ -2957,6 +3143,7 @@ export class ObbyEngine {
     this.updateContactShadow();
     this.updateParticles(rawDt);
     this.updateRipples(rawDt);
+    this.updateCrackles(rawDt);
     this.updateCamera(rawDt);
 
     if (this.phase === 'playing') {

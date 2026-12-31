@@ -192,15 +192,14 @@ export function drawStreamFrameOverlay(
   const s = Math.max(0.7, Math.min(1.85, Math.min(outW, outH) / 720));
   const pad = Math.round(18 * s);
 
-  // 1 & 2. Top-Left Stage card + clustered command list (cached on offscreen layer)
+  // 1 & 2. Middle-Left Stage card + clustered command list (cached on offscreen layer)
   const cardW = Math.round(192 * s);
   const cardH = Math.round(52 * s);
   const enabledKey = enabledKinds.join(',');
   const stageProgClamped = Math.max(0.06, Math.min(1, hud.stageProgress / 100));
   const staticKey = `${outW}x${outH}|${hud.stage}|${hud.stageName}|${Math.round(stageProgClamped * 100)}|${enabledKey}`;
 
-  let maxRowW = cardW;
-  let curY = pad + cardH + Math.round(10 * s);
+  let curY = Math.round(outH * 0.5);
 
   if (typeof document !== 'undefined') {
     if (!_staticCache || _staticCache.key !== staticKey) {
@@ -323,9 +322,9 @@ export function drawStreamFrameOverlay(
     }
 
     if (_staticCache) {
-      ctx.drawImage(_staticCache.canvas, 0, 0);
-      maxRowW = _staticCache.maxRowW;
-      curY = _staticCache.commandsBottomY;
+      const staticDrawY = Math.max(0, Math.round(outH * 0.44 - _staticCache.commandsBottomY * 0.5));
+      ctx.drawImage(_staticCache.canvas, 0, staticDrawY);
+      curY = staticDrawY + _staticCache.commandsBottomY - pad;
     }
   }
 
@@ -365,8 +364,7 @@ export function drawStreamFrameOverlay(
     });
   }
 
-  // 3b. Top-Right Most Active user pill card (cached on tiny offscreen canvas)
-  let activeCardBottom = pad;
+  // 3b. Middle-Right Most Active user pill card (cached on tiny offscreen canvas)
   if (hud.mostActiveUser && typeof document !== 'undefined') {
     const activeName = hud.mostActiveUser.username.startsWith('@')
       ? hud.mostActiveUser.username
@@ -402,8 +400,8 @@ export function drawStreamFrameOverlay(
             pillW,
             pillH,
             drawX: outW - pillW - pad - shadowPad,
-            drawY: pad - shadowPad,
-            activeCardBottom: pad + pillH,
+            drawY: Math.round(outH * 0.44 - pillH * 0.5) - shadowPad,
+            activeCardBottom: Math.round(outH * 0.44 + pillH * 0.5),
           };
           _activePillCache = off;
         }
@@ -497,18 +495,17 @@ export function drawStreamFrameOverlay(
         off.pillW = pillW;
         off.pillH = pillH;
         off.drawX = outW - pillW - pad - shadowPad;
-        off.drawY = pad - shadowPad;
-        off.activeCardBottom = pad + pillH;
+        off.drawY = Math.round(outH * 0.44 - pillH * 0.5) - shadowPad;
+        off.activeCardBottom = Math.round(outH * 0.44 + pillH * 0.5);
       }
     }
 
     if (_activePillCache) {
       ctx.drawImage(_activePillCache.canvas, _activePillCache.drawX, _activePillCache.drawY);
-      activeCardBottom = _activePillCache.activeCardBottom;
     }
   }
 
-  // 4. Checkpoint toast (positioned cleanly beside Stage/Commands and below Most Active on portrait)
+  // 4. Checkpoint toast (positioned cleanly top-center above gameplay)
   if (hud.checkpointToast) {
     const labelTop = 'CHECKPOINT REACHED';
     const labelMain = `Stage ${hud.checkpointToast.stage}: ${hud.checkpointToast.name}`;
@@ -516,11 +513,8 @@ export function drawStreamFrameOverlay(
     const mainW = ctx.measureText(labelMain).width;
     const toastW = Math.min(outW - pad * 2, Math.max(Math.round(210 * s), mainW + Math.round(40 * s)));
     const toastH = Math.round(58 * s);
-    const toastX =
-      outW > outH
-        ? Math.round((outW - toastW) * 0.5)
-        : Math.max(pad + maxRowW + Math.round(12 * s), outW - toastW - pad);
-    const toastY = outW > outH ? pad : hud.mostActiveUser ? activeCardBottom + Math.round(10 * s) : pad + Math.round(24 * s);
+    const toastX = Math.round((outW - toastW) * 0.5);
+    const toastY = pad;
 
     ctx.save();
     ctx.shadowColor = 'rgba(16, 66, 42, 0.28)';
@@ -559,7 +553,7 @@ export function drawStreamFrameOverlay(
     const splashW = Math.min(outW - pad * 2, Math.max(w1, w2) + Math.round(38 * s));
     const splashH = Math.round(42 * s);
     const splashX = outW - splashW - pad;
-    const splashY = Math.round(outH * 0.26);
+    const splashY = Math.round(outH * 0.22);
 
     ctx.save();
     ctx.shadowColor = 'rgba(12, 24, 48, 0.32)';
