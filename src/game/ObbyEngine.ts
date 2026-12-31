@@ -2991,6 +2991,8 @@ export class ObbyEngine {
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
+    } else if (this.keepRunningInBackground && typeof document !== 'undefined' && document.hidden) {
+      this.frameId = window.setTimeout(this.tick, 33);
     } else {
       this.frameId = requestAnimationFrame(this.tick);
     }

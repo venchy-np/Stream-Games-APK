@@ -253,17 +253,26 @@ class VideoAudioEncoder(
             try {
                 val pcm = pcmQueue.poll(frameDurationMs.coerceAtLeast(20L), TimeUnit.MILLISECONDS)
                     ?: silenceFrame
-                val inIdx = codec.dequeueInputBuffer(10_000L)
-                if (inIdx >= 0) {
+                var offset = 0
+                while (offset < pcm.size && running.get()) {
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx < 0) continue
                     val inBuf = codec.getInputBuffer(inIdx)
-                    if (inBuf != null) {
-                        inBuf.clear()
-                        val copyLen = minOf(pcm.size, inBuf.remaining())
-                        inBuf.put(pcm, 0, copyLen)
-                        val ptsUs = (sampleCounter * 1_000_000L) / options.audioSampleRate
-                        sampleCounter += copyLen / 4L // stereo 16-bit = 4 bytes/sample
-                        codec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, 0)
+                    if (inBuf == null) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                        break
                     }
+                    inBuf.clear()
+                    val copyLen = minOf(pcm.size - offset, inBuf.remaining())
+                    if (copyLen <= 0) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                        break
+                    }
+                    inBuf.put(pcm, offset, copyLen)
+                    val ptsUs = (sampleCounter * 1_000_000L) / options.audioSampleRate
+                    sampleCounter += copyLen / 4L // stereo 16-bit = 4 bytes/sample
+                    codec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, 0)
+                    offset += copyLen
                 }
             } catch (_: Exception) {
                 if (!running.get()) break
@@ -330,8 +339,18 @@ class VideoAudioEncoder(
         val copy = ByteArray(buffer.remaining())
         buffer.get(copy)
         val nals = parseAnnexBNals(copy)
-        val nal = nals.firstOrNull() ?: copy
-        if (isSps) sps = nal else pps = nal
+        if (nals.isEmpty()) {
+            if (isSps) sps = copy else pps = copy
+            return
+        }
+        for (nal in nals) {
+            val nalType = nal.firstOrNull()?.toInt()?.and(0x1F) ?: 0
+            when (nalType) {
+                7 -> sps = nal
+                8 -> pps = nal
+                else -> if (isSps && sps == null) sps = nal else if (!isSps && pps == null) pps = nal
+            }
+        }
     }
 
     private fun maybeSendAvcHeader(ptsMs: Long) {

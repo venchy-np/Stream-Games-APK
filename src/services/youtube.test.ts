@@ -9,6 +9,7 @@ import {
   formatGoogleAuthError,
   getFirebaseConfig,
   mapResolutionToYouTube,
+  mapYouTubeStreamStatus,
   pickBestBroadcast,
 } from './youtube';
 import { parseLiveChatCommand } from '../game/redeems';
@@ -155,4 +156,19 @@ test('pickBestBroadcast prioritizes live over ready and ignores complete broadca
     },
   ]);
   assert.equal(none, null);
+});
+
+test('formatGoogleAuthError maps UNREGISTERED_ON_API_CONSOLE and mapYouTubeStreamStatus handles states', () => {
+  const unreg = formatGoogleAuthError({
+    code: '8',
+    message: '8: [8] Unknown error [status=UNREGISTERED_ON_API_CONSOLE].',
+  });
+  assert.equal(unreg.code, 'unregistered_app');
+  assert.ok(unreg.message.includes('Browser'));
+
+  assert.equal(mapYouTubeStreamStatus('active'), 'active');
+  assert.equal(mapYouTubeStreamStatus('inactive'), 'inactive');
+  assert.equal(mapYouTubeStreamStatus('error'), 'inactive');
+  assert.equal(mapYouTubeStreamStatus('ready'), 'pending');
+  assert.equal(mapYouTubeStreamStatus(undefined), 'pending');
 });

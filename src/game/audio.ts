@@ -58,6 +58,9 @@ export class SoundEngine {
     this.silentCaptureMode = enabled;
     if (this.ctx && this.masterGain) {
       this.rewireOutputGraph(this.ctx);
+      if (enabled && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
     }
     this.syncBgmAudio();
   }
@@ -231,7 +234,7 @@ export class SoundEngine {
       }
 
       if (typeof ctx.createScriptProcessor === 'function') {
-        const processor = ctx.createScriptProcessor(2048, 2, 2);
+        const processor = ctx.createScriptProcessor(1024, 2, 2);
         processor.onaudioprocess = (event) => {
           if (!bridge?.onPcmFrame || this.muted) return;
           const left = event.inputBuffer.getChannelData(0);
@@ -247,8 +250,9 @@ export class SoundEngine {
           }
           const bytes = new Uint8Array(pcm.buffer);
           let binary = '';
-          for (let i = 0; i < bytes.byteLength; i++) {
-            binary += String.fromCharCode(bytes[i]);
+          const chunkSize = 0x800;
+          for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
           }
           bridge.onPcmFrame(btoa(binary), ctx.sampleRate, 2);
         };
@@ -330,6 +334,9 @@ export class SoundEngine {
     delay = 0,
     pan = 0,
   ): void {
+    if (this.silentCaptureMode && this.ctx?.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
     if (this.muted || !this.ctx || this.ctx.state !== 'running' || !this.sfxGain) return;
     const now = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
@@ -366,6 +373,9 @@ export class SoundEngine {
     delay = 0,
     pan = 0,
   ): void {
+    if (this.silentCaptureMode && this.ctx?.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
     if (this.muted || !this.ctx || this.ctx.state !== 'running' || !this.sfxGain) return;
     const buffer = kind === 'pink' ? this.pinkNoiseBuffer : this.whiteNoiseBuffer;
     if (!buffer) return;

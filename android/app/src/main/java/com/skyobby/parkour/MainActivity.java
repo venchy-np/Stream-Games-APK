@@ -3,6 +3,7 @@ package com.skyobby.parkour;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.IntentSender;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.WebSettings;
 import androidx.activity.result.ActivityResultLauncher;
@@ -15,11 +16,20 @@ import com.getcapacitor.BridgeActivity;
 import com.skyobby.parkour.streaming.StreamEnginePlugin;
 
 public class MainActivity extends BridgeActivity {
+    private static final String OAUTH_REDIRECT_SCHEME =
+        "com.googleusercontent.apps.135919745341-eeeukksu4sipjsn8njdd26u05eskqrga";
+
     public interface AuthorizationResultCallback {
         void onResult(int resultCode, Intent data);
     }
 
+    public interface OAuthRedirectListener {
+        void onOAuthRedirect(Uri uri);
+    }
+
     private AuthorizationResultCallback pendingAuthCallback;
+    private OAuthRedirectListener oAuthRedirectListener;
+    private Uri pendingOAuthRedirectUri;
 
     private final ActivityResultLauncher<IntentSenderRequest> authorizationLauncher =
         registerForActivityResult(
@@ -49,6 +59,28 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    public void setOAuthRedirectListener(OAuthRedirectListener listener) {
+        this.oAuthRedirectListener = listener;
+        if (listener != null && pendingOAuthRedirectUri != null) {
+            Uri uri = pendingOAuthRedirectUri;
+            pendingOAuthRedirectUri = null;
+            listener.onOAuthRedirect(uri);
+        }
+    }
+
+    private void handleOAuthIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        if (!OAUTH_REDIRECT_SCHEME.equalsIgnoreCase(data.getScheme())) return;
+
+        if (oAuthRedirectListener != null) {
+            oAuthRedirectListener.onOAuthRedirect(data);
+        } else {
+            pendingOAuthRedirectUri = data;
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(StreamEnginePlugin.class);
@@ -56,6 +88,14 @@ public class MainActivity extends BridgeActivity {
         // Do NOT force FLAG_KEEP_SCREEN_ON so the user can turn off the physical screen
         // while StreamingForegroundService continues hidden rendering and broadcasting.
         applySystemBars();
+        handleOAuthIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleOAuthIntent(intent);
     }
 
     @Override

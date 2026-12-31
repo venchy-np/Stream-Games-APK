@@ -36,6 +36,7 @@ import {
   subscribeNativeEvents,
 } from './services/streamBridge';
 import {
+  GoogleAuthResult,
   YouTubeBroadcastSummary,
   YouTubeChatPoller,
   createAndBindLiveBroadcast,
@@ -43,8 +44,10 @@ import {
   fetchMyYouTubeChannel,
   getCachedAccessToken,
   getFirebaseConfig,
+  getStreamIngestionStatus,
   listMyBroadcasts,
   signInWithGoogle,
+  signInWithGoogleBrowser,
   signOutGoogle,
   subscribeAuthState,
   transitionBroadcast,
@@ -262,13 +265,8 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
     }
   }, []);
 
-  const handleConnectYouTube = useCallback(async () => {
-    setAuthLoading(true);
-    setAuthError(null);
-    setAuthErrorCode(null);
-    setStreamError(null);
-    try {
-      const res = await signInWithGoogle();
+  const applyAuthResult = useCallback(
+    async (res: GoogleAuthResult) => {
       if (res.ok && res.user && res.accessToken) {
         setAuthUser({ displayName: res.user.displayName, email: res.user.email });
         setHasAccessToken(true);
@@ -297,13 +295,41 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
         setAuthError(res.error || 'Could not connect YouTube account.');
         setAuthErrorCode(res.errorCode || null);
       }
+    },
+    [appendRecovery, refreshBroadcasts],
+  );
+
+  const handleConnectYouTube = useCallback(async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthErrorCode(null);
+    setStreamError(null);
+    try {
+      const res = await signInWithGoogle();
+      await applyAuthResult(res);
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
       setAuthErrorCode(null);
     } finally {
       setAuthLoading(false);
     }
-  }, [appendRecovery, refreshBroadcasts]);
+  }, [applyAuthResult]);
+
+  const handleConnectYouTubeBrowser = useCallback(async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthErrorCode(null);
+    setStreamError(null);
+    try {
+      const res = await signInWithGoogleBrowser();
+      await applyAuthResult(res);
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Browser sign-in failed.');
+      setAuthErrorCode(null);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [applyAuthResult]);
 
   const handleDisconnectYouTube = useCallback(async () => {
     pollerRef.current?.stop();
@@ -600,6 +626,53 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
     setCapabilities((prev) => ({ ...prev, notificationPermissionGranted: res.granted }));
   }, []);
 
+  // Poll YouTube ingestion status while live until YouTube confirms active feed
+  useEffect(() => {
+    const streamId = activeBroadcast?.streamId;
+    const active =
+      metrics.status === 'live' ||
+      metrics.status === 'connecting' ||
+      metrics.status === 'initializing';
+    if (!capabilities.isNative || !active || !streamId || activeBroadcast?.ingestionState === 'active') {
+      return;
+    }
+    const token = getCachedAccessToken();
+    if (!token) return;
+
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const res = await getStreamIngestionStatus(token, streamId);
+        if (cancelled) return;
+        if (res.state !== activeBroadcast.ingestionState) {
+          setActiveBroadcast((prev) =>
+            prev && prev.streamId === streamId ? { ...prev, ingestionState: res.state } : prev,
+          );
+          if (res.state === 'active') {
+            appendRecovery({
+              severity: 'info',
+              source: 'youtube',
+              message: 'YouTube confirmed active RTMP video & audio ingestion.',
+            });
+          }
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    };
+    const interval = setInterval(() => void check(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [
+    capabilities.isNative,
+    metrics.status,
+    activeBroadcast?.streamId,
+    activeBroadcast?.ingestionState,
+    appendRecovery,
+  ]);
+
   if (inGameStudio) {
     return <SkyObbyPlayer onBackToPlatform={() => setInGameStudio(false)} />;
   }
@@ -680,20 +753,36 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
           >
             <div className="flex min-w-0 flex-1 items-start gap-2.5">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <p className="leading-relaxed">{authError}</p>
-                {(authErrorCode === 'access_denied' || authError.toLowerCase().includes('testing mode')) &&
-                  projectId && (
-                    <a
-                      href={`https://console.cloud.google.com/auth/audience?project=${encodeURIComponent(projectId)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 font-medium text-white underline underline-offset-2"
-                    >
-                      <span>Add Test User in Google Cloud Console</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {capabilities.isNative &&
+                    (authErrorCode === 'unregistered_app' ||
+                      authErrorCode === 'developer_error' ||
+                      authErrorCode === 'oauth_consent_error' ||
+                      authErrorCode === 'popup_closed') && (
+                      <button
+                        type="button"
+                        onClick={handleConnectYouTubeBrowser}
+                        disabled={authLoading}
+                        className="cursor-pointer rounded-md bg-white px-3 py-1.5 text-[11px] font-semibold text-zinc-950 hover:opacity-90 disabled:opacity-50"
+                      >
+                        Sign in via Browser (PKCE)
+                      </button>
+                    )}
+                  {(authErrorCode === 'access_denied' || authError.toLowerCase().includes('testing mode')) &&
+                    projectId && (
+                      <a
+                        href={`https://console.cloud.google.com/auth/audience?project=${encodeURIComponent(projectId)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-white underline underline-offset-2"
+                      >
+                        <span>Add Test User in Google Cloud Console</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                </div>
               </div>
             </div>
             <button
@@ -756,6 +845,7 @@ function StreamLiveGamesShell({ startInGame }: { startInGame: boolean }) {
             isStarting={isStarting}
             previewIframeRef={previewIframeRef}
             onConnectYouTube={handleConnectYouTube}
+            onConnectYouTubeBrowser={handleConnectYouTubeBrowser}
             onStartStream={handleStartStream}
             onStopStream={handleStopStream}
             onRefreshBroadcasts={() => void refreshBroadcasts()}

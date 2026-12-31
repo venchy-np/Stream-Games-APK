@@ -74,6 +74,7 @@ export interface NativeCapabilities {
   notificationPermissionGranted: boolean;
   videoEncoders: string[];
   audioEncoders: string[];
+  apkSha1?: string;
 }
 
 export interface LiveStreamMetrics {

@@ -15,7 +15,11 @@ import {
   BroadcastPrivacy,
   YouTubeChannelInfo,
 } from '../games/types';
-import { authorizeYouTubeNative, isNativeAndroid } from './streamBridge';
+import {
+  authorizeYouTubeNative,
+  authorizeYouTubeViaBrowser,
+  isNativeAndroid,
+} from './streamBridge';
 
 // Load provisioned Firebase configuration from firebase-applet-config.json
 const firebaseConfig: Record<string, string> = {
@@ -138,7 +142,12 @@ export function formatGoogleAuthError(err: unknown): { code: string; message: st
     typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
       ? err.code
       : '';
-  const raw = err instanceof Error ? err.message : String(err || '');
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
+        ? err.message
+        : String(err || '');
   const lower = `${code} ${raw}`.toLowerCase();
 
   if (lower.includes('access_denied') || lower.includes('access-denied') || lower.includes('verification')) {
@@ -169,6 +178,13 @@ export function formatGoogleAuthError(err: unknown): { code: string; message: st
     return {
       code: 'provider_disabled',
       message: `Google Sign-In is not enabled in Firebase project "${firebaseConfig.projectId}". Enable the Google provider in Firebase Authentication.`,
+    };
+  }
+  if (lower.includes('unregistered_on_api_console') || lower.includes('unregistered_app')) {
+    return {
+      code: 'unregistered_app',
+      message:
+        'Google Play Services rejected this app registration (UNREGISTERED_ON_API_CONSOLE). Use Sign in via Browser (PKCE) to connect your YouTube account directly.',
     };
   }
   if (lower.includes('developer_error')) {
@@ -276,6 +292,32 @@ export async function signInWithGoogle(): Promise<GoogleAuthResult> {
   } finally {
     isSigningIn = false;
   }
+}
+
+export async function signInWithGoogleBrowser(): Promise<GoogleAuthResult> {
+  if (!isNativeAndroid()) {
+    return signInWithGoogle();
+  }
+  const browserRes = await authorizeYouTubeViaBrowser();
+  if (!browserRes.ok || !browserRes.accessToken) {
+    return {
+      ok: false,
+      user: null,
+      accessToken: null,
+      error: browserRes.error || 'Browser Google authorization failed.',
+      errorCode: browserRes.errorCode || 'browser_auth_error',
+    };
+  }
+  inMemoryAccessToken = browserRes.accessToken;
+  const profile = await fetchGoogleUserInfo(browserRes.accessToken);
+  return {
+    ok: true,
+    user: {
+      displayName: profile.displayName || 'YouTube Account',
+      email: profile.email || null,
+    },
+    accessToken: browserRes.accessToken,
+  };
 }
 
 export async function signOutGoogle(): Promise<void> {
@@ -481,6 +523,37 @@ export async function transitionBroadcast(
   }
 }
 
+export function mapYouTubeStreamStatus(streamStatus: unknown): 'pending' | 'active' | 'inactive' {
+  const normalized = typeof streamStatus === 'string' ? streamStatus.toLowerCase() : '';
+  if (normalized === 'active') return 'active';
+  if (normalized === 'inactive' || normalized === 'error') return 'inactive';
+  return 'pending';
+}
+
+export async function getStreamIngestionStatus(
+  accessToken: string,
+  streamId: string,
+): Promise<{ state: 'pending' | 'active' | 'inactive'; rawStatus: string }> {
+  if (!streamId.trim()) {
+    return { state: 'pending', rawStatus: 'unknown' };
+  }
+  const url = new URL('https://www.googleapis.com/youtube/v3/liveStreams');
+  url.searchParams.set('part', 'status');
+  url.searchParams.set('id', streamId.trim());
+  const res = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    return { state: 'pending', rawStatus: `http_${res.status}` };
+  }
+  const data = await res.json().catch(() => ({}));
+  const rawStatus = String(data?.items?.[0]?.status?.streamStatus || 'ready');
+  return {
+    state: mapYouTubeStreamStatus(rawStatus),
+    rawStatus,
+  };
+}
+
 export interface YouTubeBroadcastSummary {
   broadcastId: string;
   title: string;
@@ -589,6 +662,8 @@ export class YouTubeChatPoller {
   private nextPageToken: string | null = null;
   private processedMessageIds = new Set<string>();
   private startTimeMs = Date.now();
+  private startupPollRetries = 0;
+  private hasSuccessfulPoll = false;
 
   constructor(options: YouTubeChatPollerOptions) {
     this.options = { ...options };
@@ -609,6 +684,8 @@ export class YouTubeChatPoller {
     if (this.isRunning) return;
     this.isRunning = true;
     this.startTimeMs = Date.now() - 15000;
+    this.startupPollRetries = 0;
+    this.hasSuccessfulPoll = false;
 
     this.options.onStatusChange?.({
       state: 'resolving',
@@ -616,7 +693,31 @@ export class YouTubeChatPoller {
     });
 
     try {
-      this.activeChatId = await this.resolveLiveChatId();
+      const maxResolveAttempts = 8;
+      for (let attempt = 1; attempt <= maxResolveAttempts; attempt++) {
+        if (!this.isRunning) return;
+        try {
+          this.activeChatId = await this.resolveLiveChatId();
+          if (this.activeChatId) break;
+        } catch (err: unknown) {
+          const status = (err as { status?: number })?.status;
+          const msg = err instanceof Error ? err.message : '';
+          const transient =
+            attempt < maxResolveAttempts &&
+            (status === 404 ||
+              msg.includes('does not have an active live chat yet') ||
+              msg.includes('No active or upcoming YouTube broadcast'));
+          if (!transient) throw err;
+        }
+        if (attempt < maxResolveAttempts && this.isRunning) {
+          this.options.onStatusChange?.({
+            state: 'resolving',
+            message: `Waiting for YouTube live chat to activate (${attempt}/${maxResolveAttempts})...`,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+        }
+      }
+
       if (!this.isRunning) return;
 
       if (!this.activeChatId) {
@@ -651,6 +752,8 @@ export class YouTubeChatPoller {
     }
     this.activeChatId = null;
     this.nextPageToken = null;
+    this.startupPollRetries = 0;
+    this.hasSuccessfulPoll = false;
     this.options.onStatusChange?.({
       state: 'idle',
       message: 'Live chat stopped.',
@@ -826,9 +929,21 @@ export class YouTubeChatPoller {
         }
       }
 
+      this.hasSuccessfulPoll = true;
+      this.startupPollRetries = 0;
       this.scheduleNextPoll(pollingInterval);
     } catch (err: unknown) {
       const status = (err as { status?: number })?.status;
+      if ((status === 403 || status === 404) && !this.hasSuccessfulPoll && this.startupPollRetries < 6) {
+        this.startupPollRetries += 1;
+        this.options.onStatusChange?.({
+          state: 'resolving',
+          message: `Waiting for YouTube chat room (${this.startupPollRetries}/6)...`,
+          activeChatId: this.activeChatId || undefined,
+        });
+        this.scheduleNextPoll(3000);
+        return;
+      }
       if (status === 401 || status === 403 || status === 404) {
         this.isRunning = false;
         const message = err instanceof Error ? err.message : 'Live chat stopped.';

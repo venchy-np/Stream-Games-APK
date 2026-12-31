@@ -51,6 +51,7 @@ interface BroadcastViewProps {
   isStarting: boolean;
   previewIframeRef: React.RefObject<HTMLIFrameElement | null>;
   onConnectYouTube: () => void;
+  onConnectYouTubeBrowser?: () => void;
   onStartStream: () => void;
   onStopStream: () => void;
   onRefreshBroadcasts: () => void;
@@ -65,15 +66,31 @@ function AuthErrorHelp({
   projectId,
   authError,
   authErrorCode,
+  isNative,
+  apkSha1,
+  authLoading,
+  onConnectYouTubeBrowser,
 }: {
   projectId: string;
   authError: string;
   authErrorCode?: string | null;
+  isNative: boolean;
+  apkSha1?: string;
+  authLoading: boolean;
+  onConnectYouTubeBrowser?: () => void;
 }) {
   const isAccessDenied =
     authErrorCode === 'access_denied' ||
     authError.toLowerCase().includes('access_denied') ||
     authError.toLowerCase().includes('testing mode');
+
+  const showBrowserFallback =
+    isNative &&
+    Boolean(onConnectYouTubeBrowser) &&
+    (authErrorCode === 'unregistered_app' ||
+      authErrorCode === 'developer_error' ||
+      authErrorCode === 'oauth_consent_error' ||
+      authErrorCode === 'popup_closed');
 
   return (
     <div
@@ -84,6 +101,32 @@ function AuthErrorHelp({
         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
         <span className="leading-relaxed">{authError}</span>
       </div>
+
+      {showBrowserFallback && onConnectYouTubeBrowser && (
+        <div className="ml-6 space-y-2.5 border-t border-red-900/40 pt-2.5 text-[11px] text-zinc-300">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onConnectYouTubeBrowser}
+              disabled={authLoading}
+              className="cursor-pointer rounded-md bg-white px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {authLoading ? 'Opening Browser...' : 'Sign in via Browser (Bypass Play Services)'}
+            </button>
+            {apkSha1 && (
+              <span className="font-mono text-[10px] text-zinc-400">APK SHA-1: {apkSha1}</span>
+            )}
+          </div>
+          <p className="leading-relaxed text-zinc-400">
+            If Google asks for a custom URI scheme in your browser, open{' '}
+            <span className="text-zinc-200">
+              Google Auth Platform → Clients → Android client for com.venchy.ytlivestudio → Advanced settings
+            </span>{' '}
+            and check <span className="text-white">Enable custom URI scheme</span>.
+          </p>
+        </div>
+      )}
+
       {isAccessDenied && projectId && (
         <div className="ml-6 space-y-2 border-t border-red-900/40 pt-2.5 text-[11px] text-zinc-300">
           <p className="text-zinc-200">How to fix this OAuth block:</p>
@@ -183,6 +226,7 @@ export function BroadcastView({
   isStarting,
   previewIframeRef,
   onConnectYouTube,
+  onConnectYouTubeBrowser,
   onStartStream,
   onStopStream,
   onRefreshBroadcasts,
@@ -346,6 +390,18 @@ export function BroadcastView({
               <span className="font-mono-num text-xs text-zinc-400">
                 {formatDurationHms(metrics.uptimeSeconds)}
               </span>
+              {capabilities.isNative && activeBroadcast && (
+                <>
+                  <span aria-hidden="true" className="text-zinc-700">
+                    ·
+                  </span>
+                  <span className="text-xs text-zinc-300">
+                    {activeBroadcast.ingestionState === 'active'
+                      ? 'YouTube Receiving Video'
+                      : 'Connecting YouTube Ingest'}
+                  </span>
+                </>
+              )}
               {!capabilities.isNative && (
                 <>
                   <span aria-hidden="true" className="text-zinc-700">
@@ -589,6 +645,10 @@ export function BroadcastView({
           projectId={projectId}
           authError={authError}
           authErrorCode={authErrorCode}
+          isNative={capabilities.isNative}
+          apkSha1={capabilities.apkSha1}
+          authLoading={authLoading}
+          onConnectYouTubeBrowser={onConnectYouTubeBrowser}
         />
       )}
 
@@ -690,6 +750,16 @@ export function BroadcastView({
                   label="Connect YouTube to Go Live"
                   fullWidth
                 />
+                {capabilities.isNative && onConnectYouTubeBrowser && (
+                  <button
+                    type="button"
+                    onClick={onConnectYouTubeBrowser}
+                    disabled={authLoading}
+                    className="w-full cursor-pointer text-center text-xs font-medium text-zinc-300 underline-offset-2 hover:text-white hover:underline disabled:opacity-50"
+                  >
+                    Or sign in via Browser (PKCE)
+                  </button>
+                )}
                 <p className="text-center text-xs text-zinc-500">
                   Authorizes automatic live broadcast creation and chat reading with your Google account.
                 </p>

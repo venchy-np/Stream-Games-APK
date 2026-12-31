@@ -125,8 +125,15 @@ jobs:
           mkdir -p release
           cp android/app/build/outputs/apk/debug/app-debug.apk release/Stream-Live-Games.apk
           ls -lh release/Stream-Live-Games.apk
-          SHA1=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F': ' '/SHA1:/ {print $2; exit}')
-          SHA256=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F': ' '/SHA256:/ {print $2; exit}')
+          SHA1=$(keytool -printcert -jarfile release/Stream-Live-Games.apk | awk -F'SHA1: ' '/SHA1:/ {print $2; exit}' | tr -d '[:space:]')
+          SHA256=$(keytool -printcert -jarfile release/Stream-Live-Games.apk | awk -F'SHA256: ' '/SHA256:/ {print $2; exit}' | tr -d '[:space:]')
+          KEYSTORE_SHA1=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F'SHA1: ' '/SHA1:/ {print $2; exit}' | tr -d '[:space:]')
+          if [ -z "$SHA1" ]; then
+            SHA1="$KEYSTORE_SHA1"
+            SHA256=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F'SHA256: ' '/SHA256:/ {print $2; exit}' | tr -d '[:space:]')
+          elif [ -n "$KEYSTORE_SHA1" ] && [ "$SHA1" != "$KEYSTORE_SHA1" ]; then
+            echo "::warning::APK SHA-1 ($SHA1) differs from cached debug keystore ($KEYSTORE_SHA1)"
+          fi
           {
             echo "### Stream Live Games APK Build Summary"
             echo ""

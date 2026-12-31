@@ -3,6 +3,7 @@ package com.skyobby.parkour.streaming
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,8 +11,12 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -27,6 +32,14 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.skyobby.parkour.MainActivity
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.Executors
 
 @CapacitorPlugin(
     name = "StreamEngine",
@@ -37,18 +50,82 @@ import com.skyobby.parkour.MainActivity
         )
     ]
 )
-class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener {
+class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener, MainActivity.OAuthRedirectListener {
+
+    companion object {
+        private const val ANDROID_OAUTH_CLIENT_ID =
+            "135919745341-eeeukksu4sipjsn8njdd26u05eskqrga.apps.googleusercontent.com"
+        private const val ANDROID_OAUTH_REDIRECT_URI =
+            "com.googleusercontent.apps.135919745341-eeeukksu4sipjsn8njdd26u05eskqrga:/oauth2redirect"
+        private const val PKCE_PREFS = "stream_oauth_pkce"
+        private const val PREF_VERIFIER = "code_verifier"
+        private const val PREF_STATE = "oauth_state"
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val oauthExecutor = Executors.newSingleThreadExecutor()
+    private var pendingBrowserCall: PluginCall? = null
+    private var pendingCancelCheck: Runnable? = null
 
     override fun load() {
         super.load()
         StreamingForegroundService.listener = this
+        (activity as? MainActivity)?.setOAuthRedirectListener(this)
+    }
+
+    override fun handleOnResume() {
+        super.handleOnResume()
+        val call = pendingBrowserCall ?: return
+        pendingCancelCheck?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            if (pendingBrowserCall === call) {
+                pendingBrowserCall = null
+                clearPkcePrefs()
+                call.resolve(JSObject().apply {
+                    put("ok", false)
+                    put("errorCode", "popup_closed")
+                    put("error", "Browser sign-in closed before returning to Stream Live Games.")
+                })
+            }
+        }
+        pendingCancelCheck = task
+        mainHandler.postDelayed(task, 600L)
     }
 
     override fun handleOnDestroy() {
+        pendingCancelCheck?.let { mainHandler.removeCallbacks(it) }
+        pendingCancelCheck = null
+        pendingBrowserCall = null
+        (activity as? MainActivity)?.setOAuthRedirectListener(null)
         if (StreamingForegroundService.listener === this) {
             StreamingForegroundService.listener = null
         }
+        oauthExecutor.shutdownNow()
         super.handleOnDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getApkSigningSha1(): String? {
+        return try {
+            val pm = context.packageManager
+            val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signers = info.signingInfo?.apkContentsSigners
+                    ?: info.signingInfo?.signingCertificateHistory
+                signers?.firstOrNull()?.toByteArray()
+            } else {
+                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                info.signatures?.firstOrNull()?.toByteArray()
+            } ?: return null
+
+            val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     @PluginMethod
@@ -95,6 +172,7 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
             put("notificationPermissionGranted", notifGranted)
             put("videoEncoders", videoEncoders)
             put("audioEncoders", audioEncoders)
+            put("apkSha1", getApkSigningSha1() ?: "")
         }
         call.resolve(result)
     }
@@ -215,7 +293,7 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
                                 put("errorCode", "popup_closed")
                                 put(
                                     "error",
-                                    "Google sign-in closed before returning a token (resultCode=$resultCode). Check that the Android OAuth client SHA-1 in Google Cloud matches this APK and that your Gmail is listed under Test users."
+                                    "Google sign-in closed before returning a token (resultCode=$resultCode). Try Browser Sign-In below or verify your Test users list."
                                 )
                             })
                         } else {
@@ -247,12 +325,207 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
             }
     }
 
+    @PluginMethod
+    fun authorizeYouTubeBrowser(call: PluginCall) {
+        val act = activity as? MainActivity
+        if (act == null) {
+            call.resolve(JSObject().apply {
+                put("ok", false)
+                put("errorCode", "unavailable")
+                put("error", "Android activity is not available for browser authorization.")
+            })
+            return
+        }
+
+        act.setOAuthRedirectListener(this)
+        pendingCancelCheck?.let { mainHandler.removeCallbacks(it) }
+        pendingCancelCheck = null
+        pendingBrowserCall = call
+
+        val random = SecureRandom()
+        val verifierBytes = ByteArray(32)
+        random.nextBytes(verifierBytes)
+        val codeVerifier = Base64.encodeToString(
+            verifierBytes,
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+
+        val stateBytes = ByteArray(16)
+        random.nextBytes(stateBytes)
+        val state = Base64.encodeToString(
+            stateBytes,
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+
+        val challengeDigest = MessageDigest.getInstance("SHA-256")
+            .digest(codeVerifier.toByteArray(Charsets.US_ASCII))
+        val codeChallenge = Base64.encodeToString(
+            challengeDigest,
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+
+        context.getSharedPreferences(PKCE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_VERIFIER, codeVerifier)
+            .putString(PREF_STATE, state)
+            .apply()
+
+        val authUri = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
+            .appendQueryParameter("client_id", ANDROID_OAUTH_CLIENT_ID)
+            .appendQueryParameter("redirect_uri", ANDROID_OAUTH_REDIRECT_URI)
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter(
+                "scope",
+                "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+            )
+            .appendQueryParameter("code_challenge", codeChallenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .appendQueryParameter("state", state)
+            .appendQueryParameter("prompt", "select_account")
+            .build()
+
+        try {
+            val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
+            customTabs.launchUrl(act, authUri)
+        } catch (_: ActivityNotFoundException) {
+            try {
+                act.startActivity(Intent(Intent.ACTION_VIEW, authUri))
+            } catch (e: Exception) {
+                pendingBrowserCall = null
+                clearPkcePrefs()
+                call.resolve(JSObject().apply {
+                    put("ok", false)
+                    put("errorCode", "no_browser")
+                    put("error", e.message ?: "No browser app available to open Google Sign-In.")
+                })
+            }
+        }
+    }
+
+    override fun onOAuthRedirect(uri: Uri) {
+        pendingCancelCheck?.let { mainHandler.removeCallbacks(it) }
+        pendingCancelCheck = null
+        val call = pendingBrowserCall
+        pendingBrowserCall = null
+
+        val prefs = context.getSharedPreferences(PKCE_PREFS, Context.MODE_PRIVATE)
+        val expectedState = prefs.getString(PREF_STATE, null)
+        val codeVerifier = prefs.getString(PREF_VERIFIER, null)
+        clearPkcePrefs()
+
+        if (call == null) return
+
+        val oauthError = uri.getQueryParameter("error")
+        if (!oauthError.isNullOrBlank()) {
+            val mappedCode = if (oauthError == "access_denied") "access_denied" else "oauth_error"
+            call.resolve(JSObject().apply {
+                put("ok", false)
+                put("errorCode", mappedCode)
+                put(
+                    "error",
+                    if (oauthError == "access_denied") {
+                        "Google blocked this account (403: access_denied). Add your Gmail under Google Auth Platform → Audience → Test users."
+                    } else {
+                        "Google OAuth returned error: $oauthError"
+                    }
+                )
+            })
+            return
+        }
+
+        val returnedState = uri.getQueryParameter("state")
+        if (expectedState.isNullOrBlank() || returnedState != expectedState) {
+            call.resolve(JSObject().apply {
+                put("ok", false)
+                put("errorCode", "state_mismatch")
+                put("error", "OAuth security state mismatch. Please try signing in again.")
+            })
+            return
+        }
+
+        val code = uri.getQueryParameter("code")
+        if (code.isNullOrBlank() || codeVerifier.isNullOrBlank()) {
+            call.resolve(JSObject().apply {
+                put("ok", false)
+                put("errorCode", "missing_code")
+                put("error", "Google sign-in did not return an authorization code.")
+            })
+            return
+        }
+
+        oauthExecutor.execute {
+            try {
+                val form = listOf(
+                    "code" to code,
+                    "client_id" to ANDROID_OAUTH_CLIENT_ID,
+                    "redirect_uri" to ANDROID_OAUTH_REDIRECT_URI,
+                    "code_verifier" to codeVerifier,
+                    "grant_type" to "authorization_code"
+                ).joinToString("&") { (k, v) ->
+                    "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+                }
+
+                val conn = (URL("https://oauth2.googleapis.com/token").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                }
+
+                conn.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+                val json = JSONObject(body)
+
+                if (status in 200..299) {
+                    val token = json.optString("access_token", "")
+                    if (token.isNotBlank()) {
+                        call.resolve(JSObject().apply {
+                            put("ok", true)
+                            put("accessToken", token)
+                        })
+                    } else {
+                        call.resolve(JSObject().apply {
+                            put("ok", false)
+                            put("errorCode", "missing_token")
+                            put("error", "Token endpoint succeeded without returning an access token.")
+                        })
+                    }
+                } else {
+                    val errDesc = json.optString("error_description", json.optString("error", "Token exchange failed ($status)"))
+                    call.resolve(JSObject().apply {
+                        put("ok", false)
+                        put("errorCode", "token_exchange_error")
+                        put("error", errDesc)
+                    })
+                }
+            } catch (e: Exception) {
+                call.resolve(JSObject().apply {
+                    put("ok", false)
+                    put("errorCode", "network_error")
+                    put("error", e.message ?: "Failed to exchange Google OAuth code for token.")
+                })
+            }
+        }
+    }
+
+    private fun clearPkcePrefs() {
+        context.getSharedPreferences(PKCE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(PREF_VERIFIER)
+            .remove(PREF_STATE)
+            .apply()
+    }
+
     private fun formatNativeAuthError(e: Exception): JSObject {
         val statusCode = (e as? ApiException)?.statusCode
         val raw = e.message ?: "Google authorization failed."
+        val apkSha1 = getApkSigningSha1() ?: "unknown"
         val (code, message) = when (statusCode) {
             CommonStatusCodes.DEVELOPER_ERROR -> "developer_error" to
-                "Google rejected this APK configuration (DEVELOPER_ERROR / code 10). Confirm package com.venchy.ytlivestudio and the exact SHA-1 from the GitHub Actions summary are saved in Google Cloud / Firebase Console, and that YouTube Data API v3 is enabled."
+                "Google Play Services rejected this APK configuration (DEVELOPER_ERROR / code 10, APK SHA-1: $apkSha1). Use Browser Sign-In below or verify Firebase Console → com.venchy.ytlivestudio."
             CommonStatusCodes.NETWORK_ERROR -> "network_error" to
                 "Network error while contacting Google Play Services (code 7). Check your internet connection."
             CommonStatusCodes.SIGN_IN_REQUIRED -> "sign_in_required" to
@@ -260,10 +533,13 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
             CommonStatusCodes.CANCELED -> "popup_closed" to
                 "Google sign-in was canceled (code 16)."
             12500 -> "oauth_consent_error" to
-                "Google OAuth consent failed (code 12500). Ensure the OAuth consent screen has an app name, support email, YouTube Data API v3 enabled, and your Gmail added under Test users."
+                "Google OAuth consent failed (code 12500). Ensure Test users and YouTube Data API v3 are configured, or try Browser Sign-In below."
             12501 -> "popup_closed" to
                 "Google sign-in was canceled (code 12501)."
-            else -> if (raw.contains("access_denied", ignoreCase = true)) {
+            else -> if (raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true)) {
+                "unregistered_app" to
+                    "Google Play Services returned UNREGISTERED_ON_API_CONSOLE (APK SHA-1: $apkSha1, package: ${context.packageName}). Clear Google Play Services cache or tap Sign in via Browser below to bypass Play Services."
+            } else if (raw.contains("access_denied", ignoreCase = true)) {
                 "access_denied" to
                     "Google blocked this account (403: access_denied). Add your Gmail under Google Cloud Console → Google Auth Platform → Audience → Test users."
             } else {
@@ -275,6 +551,7 @@ class StreamEnginePlugin : Plugin(), StreamingForegroundService.ServiceListener 
             put("ok", false)
             put("errorCode", code)
             put("error", message)
+            put("apkSha1", apkSha1)
         }
     }
 

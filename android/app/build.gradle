@@ -17,6 +17,17 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def userDebugKeystore = file("${System.getProperty('user.home')}/.android/debug.keystore")
+    if (userDebugKeystore.exists()) {
+        signingConfigs {
+            debug {
+                storeFile userDebugKeystore
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
@@ -51,6 +62,7 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    implementation 'androidx.browser:browser:1.8.0'
     implementation 'com.google.android.gms:play-services-auth:22.0.0'
     implementation platform('com.google.firebase:firebase-bom:35.3.0')
 }

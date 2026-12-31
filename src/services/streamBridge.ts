@@ -29,7 +29,8 @@ export interface NativeStreamEnginePlugin {
   stopStream(): Promise<{ stopped: boolean }>;
   updateStreamConfig(options: { bitrateKbps?: number; fps?: number }): Promise<{ updated: boolean }>;
   sendChatCommand(options: { command: string; username: string; avatarUrl?: string }): Promise<{ sent: boolean }>;
-  authorizeYouTube(): Promise<{ ok: boolean; accessToken?: string; error?: string; errorCode?: string }>;
+  authorizeYouTube(): Promise<{ ok: boolean; accessToken?: string; error?: string; errorCode?: string; apkSha1?: string }>;
+  authorizeYouTubeBrowser?(): Promise<{ ok: boolean; accessToken?: string; error?: string; errorCode?: string; apkSha1?: string }>;
   requestBatteryOptimizationExemption(): Promise<{ requested: boolean; alreadyIgnored: boolean }>;
   requestNotificationPermission(): Promise<{ granted: boolean }>;
   addListener(
@@ -157,6 +158,7 @@ export async function authorizeYouTubeNative(): Promise<{
   accessToken?: string;
   error?: string;
   errorCode?: string;
+  apkSha1?: string;
 }> {
   if (!isNativeAndroid()) {
     return { ok: false, errorCode: 'not_android', error: 'Native Google auth is Android-only.' };
@@ -168,6 +170,34 @@ export async function authorizeYouTubeNative(): Promise<{
       ok: false,
       errorCode: 'bridge_error',
       error: err instanceof Error ? err.message : 'Native Google authorization failed.',
+    };
+  }
+}
+
+export async function authorizeYouTubeViaBrowser(): Promise<{
+  ok: boolean;
+  accessToken?: string;
+  error?: string;
+  errorCode?: string;
+  apkSha1?: string;
+}> {
+  if (!isNativeAndroid()) {
+    return { ok: false, errorCode: 'not_android', error: 'Browser PKCE fallback is Android-only.' };
+  }
+  if (!NativeStreamEngine.authorizeYouTubeBrowser) {
+    return {
+      ok: false,
+      errorCode: 'unavailable',
+      error: 'Browser authorization method is unavailable in this build.',
+    };
+  }
+  try {
+    return await NativeStreamEngine.authorizeYouTubeBrowser();
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      errorCode: 'bridge_error',
+      error: err instanceof Error ? err.message : 'Browser Google authorization failed.',
     };
   }
 }

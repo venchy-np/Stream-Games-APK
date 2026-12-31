@@ -81,6 +81,15 @@ export function DiagnosticsView({
         : 'Not applicable on web',
       ready: capabilities.isNative ? capabilities.batteryOptimizationIgnored : true,
     },
+    ...(capabilities.isNative && capabilities.apkSha1
+      ? [
+          {
+            label: 'APK signing SHA-1',
+            value: capabilities.apkSha1,
+            ready: true,
+          },
+        ]
+      : []),
   ];
 
   return (

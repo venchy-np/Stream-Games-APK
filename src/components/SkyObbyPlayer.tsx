@@ -156,6 +156,7 @@ export function SkyObbyPlayer({ outputOnly = false, onBackToPlatform }: SkyObbyP
     } else {
       engine.setMuted(!initialCfg.audioEnabled);
     }
+    engine.setKeepRunningInBackground(outputOnly || nativeAudioCapture);
     engine.setVolume(initialCfg.gameVolume);
     engine.setEventCooldownDuration(initialCfg.eventCooldownSeconds);
     engine.startGame();
@@ -164,7 +165,7 @@ export function SkyObbyPlayer({ outputOnly = false, onBackToPlatform }: SkyObbyP
       engine.dispose();
       engineRef.current = null;
     };
-  }, [nativeAudioCapture, forceMuted]);
+  }, [outputOnly, nativeAudioCapture, forceMuted]);
 
   const handleTriggerRedeem = useCallback(
     (kind: RedeemKind, username: string, avatarUrl?: string) => {
