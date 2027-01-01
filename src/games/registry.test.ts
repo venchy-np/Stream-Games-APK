@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BUILTIN_GAMES,
   FLIGHT_OF_NATIONS_MANIFEST,
+  GRAIN_SORT_MANIFEST,
   SKY_OBBY_MANIFEST,
   computeBackoffDelayMs,
   computeSleepRemainingSeconds,
@@ -39,6 +40,19 @@ test('built-in Flight of Nations manifest is registered with 9:16 1080x1920 30fp
   assert.equal(FLIGHT_OF_NATIONS_MANIFEST.supportsHeadlessOutput, true);
   assert.ok(BUILTIN_GAMES.some((g) => g.id === 'flight-of-nations'));
   assert.ok(BUILTIN_GAMES.some((g) => g.id === 'sky-obby-parkour'));
+});
+
+test('built-in Grain Sort manifest is registered with 9:16 1080x1920 30fps and no watermark', () => {
+  assert.equal(GRAIN_SORT_MANIFEST.id, 'grain-sort');
+  assert.equal(GRAIN_SORT_MANIFEST.engineType, 'builtin-grain-sort');
+  assert.equal(GRAIN_SORT_MANIFEST.profile.aspectRatio, '9:16');
+  assert.equal(GRAIN_SORT_MANIFEST.profile.width, 1080);
+  assert.equal(GRAIN_SORT_MANIFEST.profile.height, 1920);
+  assert.equal(GRAIN_SORT_MANIFEST.profile.fps, 30);
+  assert.equal(GRAIN_SORT_MANIFEST.profile.watermark, false);
+  assert.equal(GRAIN_SORT_MANIFEST.supportsSilentAudioBridge, true);
+  assert.equal(GRAIN_SORT_MANIFEST.supportsHeadlessOutput, true);
+  assert.ok(BUILTIN_GAMES.some((g) => g.id === 'grain-sort'));
 });
 
 test('validateNewGameInput accepts valid modular game and rejects duplicates or invalid URLs', () => {

@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "npx tsx --test src/game/*.test.ts src/games/*.test.ts src/games/flight-of-nations/*.test.ts src/services/*.test.ts",
+    "test": "npx tsx --test src/game/*.test.ts src/games/*.test.ts src/games/flight-of-nations/*.test.ts src/games/grain-sort/*.test.ts src/services/*.test.ts",
     "android:sync": "npm run build && npx cap sync android"
   },
   "dependencies": {

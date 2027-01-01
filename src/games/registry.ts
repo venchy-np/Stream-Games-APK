@@ -81,9 +81,27 @@ export const FLIGHT_OF_NATIONS_MANIFEST: GameManifest = {
   supportsHeadlessOutput: true,
 };
 
+export const GRAIN_SORT_MANIFEST: GameManifest = {
+  id: 'grain-sort',
+  name: 'Grain Sort',
+  shortDescription:
+    '24/7 overhead ASMR stream where wooden chopsticks sort basmati rice and red lentils on matte slate with continuous synthesized foley.',
+  category: 'ASMR 2D',
+  engineType: 'builtin-grain-sort',
+  entryUrl: './?mode=output&game=grain-sort&audioCapture=native',
+  coverImage: './assets/grain_sort_cover.png',
+  isBuiltIn: true,
+  defaultBroadcastTitle: '24/7 Relaxing ASMR Grain Sorting — Rice & Red Lentils',
+  profile: { ...DEFAULT_PORTRAIT_PROFILE },
+  commands: [],
+  supportsSilentAudioBridge: true,
+  supportsHeadlessOutput: true,
+};
+
 export const BUILTIN_GAMES: ReadonlyArray<GameManifest> = [
   SKY_OBBY_MANIFEST,
   FLIGHT_OF_NATIONS_MANIFEST,
+  GRAIN_SORT_MANIFEST,
 ];
 
 export function sanitizeGameId(raw: string): string {

@@ -7,6 +7,7 @@ import { GoogleSignInButton } from './components/platform/GoogleSignInButton';
 import { SettingsView } from './components/platform/SettingsView';
 import { SkyObbyPlayer } from './components/SkyObbyPlayer';
 import { GameScreen as FlightOfNationsScreen } from './games/flight-of-nations/components/GameScreen';
+import { GameScreen as GrainSortScreen } from './games/grain-sort/components/GameScreen';
 import type { GameSettings as FlightSettings } from './games/flight-of-nations/types';
 import {
   BUILTIN_GAMES,
@@ -187,6 +188,15 @@ export function App() {
       return (
         <FlightOfNationsScreen
           settings={FLIGHT_BRIDGE_SETTINGS}
+          outputOnly
+          nativeAudioCapture={query.audioCaptureNative}
+          forceMuted={query.forceMuted}
+        />
+      );
+    }
+    if (query.gameParam === 'grain-sort') {
+      return (
+        <GrainSortScreen
           outputOnly
           nativeAudioCapture={query.audioCaptureNative}
           forceMuted={query.forceMuted}
@@ -1187,6 +1197,10 @@ function StreamPlatformShell() {
         onBack={() => setStudioGameId(null)}
       />
     );
+  }
+
+  if (studioGameId === 'grain-sort') {
+    return <GrainSortScreen onBack={() => setStudioGameId(null)} />;
   }
 
   const navItems: Array<{ id: PlatformTab; label: string; icon: typeof Radio }> = [

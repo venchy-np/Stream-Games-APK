@@ -12,7 +12,11 @@ export type QualityPreset = 'auto' | '1080p30' | '720p30';
 
 export type BroadcastPrivacy = 'public' | 'unlisted' | 'private';
 
-export type GameEngineType = 'builtin-sky-obby' | 'builtin-flight-of-nations' | 'web-url';
+export type GameEngineType =
+  | 'builtin-sky-obby'
+  | 'builtin-flight-of-nations'
+  | 'builtin-grain-sort'
+  | 'web-url';
 
 export interface GameStreamProfile {
   aspectRatio: '9:16';
