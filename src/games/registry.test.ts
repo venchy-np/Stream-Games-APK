@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BUILTIN_GAMES,
+  FALLING_PICKAXE_MANIFEST,
   FLIGHT_OF_NATIONS_MANIFEST,
   GRAIN_SORT_MANIFEST,
   SKY_OBBY_MANIFEST,
@@ -53,6 +54,20 @@ test('built-in Grain Sort manifest is registered with 9:16 1080x1920 30fps and n
   assert.equal(GRAIN_SORT_MANIFEST.supportsSilentAudioBridge, true);
   assert.equal(GRAIN_SORT_MANIFEST.supportsHeadlessOutput, true);
   assert.ok(BUILTIN_GAMES.some((g) => g.id === 'grain-sort'));
+});
+
+test('built-in Falling Pickaxe manifest is registered with 9:16 1080x1920 30fps and commands', () => {
+  assert.equal(FALLING_PICKAXE_MANIFEST.id, 'falling-pickaxe');
+  assert.equal(FALLING_PICKAXE_MANIFEST.engineType, 'builtin-falling-pickaxe');
+  assert.equal(FALLING_PICKAXE_MANIFEST.profile.aspectRatio, '9:16');
+  assert.equal(FALLING_PICKAXE_MANIFEST.profile.width, 1080);
+  assert.equal(FALLING_PICKAXE_MANIFEST.profile.height, 1920);
+  assert.equal(FALLING_PICKAXE_MANIFEST.profile.fps, 30);
+  assert.equal(FALLING_PICKAXE_MANIFEST.profile.watermark, false);
+  assert.equal(FALLING_PICKAXE_MANIFEST.supportsSilentAudioBridge, true);
+  assert.equal(FALLING_PICKAXE_MANIFEST.supportsHeadlessOutput, true);
+  assert.ok(FALLING_PICKAXE_MANIFEST.commands.length >= 10);
+  assert.ok(BUILTIN_GAMES.some((g) => g.id === 'falling-pickaxe'));
 });
 
 test('validateNewGameInput accepts valid modular game and rejects duplicates or invalid URLs', () => {

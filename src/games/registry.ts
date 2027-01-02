@@ -98,10 +98,40 @@ export const GRAIN_SORT_MANIFEST: GameManifest = {
   supportsHeadlessOutput: true,
 };
 
+export const FALLING_PICKAXE_MANIFEST: GameManifest = {
+  id: 'falling-pickaxe',
+  name: 'Falling Pickaxe',
+  shortDescription:
+    'Endless vertical mine shaft where a falling pickaxe smashes blocks, mines ores, and reacts live to viewer TNT, speed, size, and tier commands.',
+  category: 'Interactive 2D',
+  engineType: 'builtin-falling-pickaxe',
+  entryUrl: './?mode=output&game=falling-pickaxe&audioCapture=native',
+  coverImage: './assets/falling_pickaxe_cover.png',
+  isBuiltIn: true,
+  defaultBroadcastTitle: 'Falling Pickaxe Live — Type TNT, Big, Fast, or Pickaxe Tier',
+  profile: { ...DEFAULT_PORTRAIT_PROFILE },
+  commands: [
+    { command: 'tnt', label: 'Drop TNT', description: 'Spawns an explosive TNT block' },
+    { command: 'megatnt', label: 'Mega TNT', description: 'Spawns a 2× Mega TNT blast' },
+    { command: 'fast', label: 'Fast Speed', description: 'Speeds up the mine for 5 seconds' },
+    { command: 'slow', label: 'Slow Speed', description: 'Slows down the mine for 5 seconds' },
+    { command: 'big', label: 'Big Pickaxe', description: 'Enlarges pickaxe 3× for 5 seconds' },
+    { command: 'wood', label: 'Wood Tier', description: 'Switches to Wooden Pickaxe' },
+    { command: 'stone', label: 'Stone Tier', description: 'Switches to Stone Pickaxe' },
+    { command: 'iron', label: 'Iron Tier', description: 'Switches to Iron Pickaxe' },
+    { command: 'gold', label: 'Gold Tier', description: 'Switches to Golden Pickaxe' },
+    { command: 'diamond', label: 'Diamond Tier', description: 'Switches to Diamond Pickaxe' },
+    { command: 'netherite', label: 'Netherite Tier', description: 'Switches to Netherite Pickaxe' },
+  ],
+  supportsSilentAudioBridge: true,
+  supportsHeadlessOutput: true,
+};
+
 export const BUILTIN_GAMES: ReadonlyArray<GameManifest> = [
   SKY_OBBY_MANIFEST,
   FLIGHT_OF_NATIONS_MANIFEST,
   GRAIN_SORT_MANIFEST,
+  FALLING_PICKAXE_MANIFEST,
 ];
 
 export function sanitizeGameId(raw: string): string {

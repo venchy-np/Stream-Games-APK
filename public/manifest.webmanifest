@@ -1,0 +1,18 @@
+{
+  "name": "Stream Live Games",
+  "short_name": "Stream Games",
+  "description": "Mobile-first YouTube live game streaming studio with hidden 9:16 rendering and silent audio capture.",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

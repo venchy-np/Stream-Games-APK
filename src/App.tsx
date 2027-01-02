@@ -8,6 +8,7 @@ import { SettingsView } from './components/platform/SettingsView';
 import { SkyObbyPlayer } from './components/SkyObbyPlayer';
 import { GameScreen as FlightOfNationsScreen } from './games/flight-of-nations/components/GameScreen';
 import { GameScreen as GrainSortScreen } from './games/grain-sort/components/GameScreen';
+import { GameScreen as FallingPickaxeScreen } from './games/falling-pickaxe/components/GameScreen';
 import type { GameSettings as FlightSettings } from './games/flight-of-nations/types';
 import {
   BUILTIN_GAMES,
@@ -197,6 +198,15 @@ export function App() {
     if (query.gameParam === 'grain-sort') {
       return (
         <GrainSortScreen
+          outputOnly
+          nativeAudioCapture={query.audioCaptureNative}
+          forceMuted={query.forceMuted}
+        />
+      );
+    }
+    if (query.gameParam === 'falling-pickaxe') {
+      return (
+        <FallingPickaxeScreen
           outputOnly
           nativeAudioCapture={query.audioCaptureNative}
           forceMuted={query.forceMuted}
@@ -1203,6 +1213,10 @@ function StreamPlatformShell() {
     return <GrainSortScreen onBack={() => setStudioGameId(null)} />;
   }
 
+  if (studioGameId === 'falling-pickaxe') {
+    return <FallingPickaxeScreen onBack={() => setStudioGameId(null)} />;
+  }
+
   const navItems: Array<{ id: PlatformTab; label: string; icon: typeof Radio }> = [
     { id: 'library', label: 'Library', icon: Layers },
     { id: 'broadcast', label: 'Broadcast', icon: Radio },
@@ -1213,8 +1227,8 @@ function StreamPlatformShell() {
   const hasAccessToken = Boolean(accessToken);
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#09090b] text-zinc-100">
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090b]/90 backdrop-blur-md">
+    <div className="flex min-h-dvh flex-col bg-[#09090b] text-zinc-100">
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090b]/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-6">
             <button
@@ -1386,7 +1400,7 @@ function StreamPlatformShell() {
 
       {/* Mobile bottom tab bar */}
       <nav
-        className="fixed right-0 bottom-0 left-0 z-30 flex h-16 items-center justify-around border-t border-zinc-800 bg-[#09090b]/95 px-2 backdrop-blur-md md:hidden"
+        className="fixed right-0 bottom-0 left-0 z-30 flex h-[calc(4rem+env(safe-area-inset-bottom))] items-start justify-around border-t border-zinc-800 bg-[#09090b]/95 px-2 pt-1.5 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
         aria-label="Mobile navigation"
       >
         {navItems.map((item) => {

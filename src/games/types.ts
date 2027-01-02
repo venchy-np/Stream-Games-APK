@@ -16,6 +16,7 @@ export type GameEngineType =
   | 'builtin-sky-obby'
   | 'builtin-flight-of-nations'
   | 'builtin-grain-sort'
+  | 'builtin-falling-pickaxe'
   | 'web-url';
 
 export interface GameStreamProfile {
