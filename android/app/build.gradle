@@ -18,13 +18,28 @@ android {
         }
     }
     def userDebugKeystore = file("${System.getProperty('user.home')}/.android/debug.keystore")
-    if (userDebugKeystore.exists()) {
-        signingConfigs {
+    def releaseKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
+    def releaseKeystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+    def releaseKeyAlias = System.getenv('ANDROID_KEY_ALIAS')
+    def releaseKeyPassword = System.getenv('ANDROID_KEY_PASSWORD')
+    def hasReleaseSigning = releaseKeystorePath && file(releaseKeystorePath).exists() &&
+        releaseKeystorePassword && releaseKeyAlias && releaseKeyPassword
+
+    signingConfigs {
+        if (userDebugKeystore.exists()) {
             debug {
                 storeFile userDebugKeystore
                 storePassword 'android'
                 keyAlias 'androiddebugkey'
                 keyPassword 'android'
+            }
+        }
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseKeystorePath)
+                storePassword releaseKeystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
             }
         }
     }
@@ -34,6 +49,9 @@ android {
     }
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

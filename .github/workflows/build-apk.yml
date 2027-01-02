@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & AAB
 
 on:
   push:
@@ -16,12 +16,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: android-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-apk:
-    name: Build Android APK
+  build-android:
+    name: Build Android APK & AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -114,17 +114,52 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Build Android APK
+      - name: Prepare optional release keystore
+        id: release-signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release-upload.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing keystore decoded; AAB will be built with bundleRelease."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets configured; AAB will be built with bundleDebug."
+          fi
+
+      - name: Build Android APK and AAB
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.release-signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          if [ "${{ steps.release-signing.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleDebug bundleRelease --no-daemon --stacktrace
+          else
+            ./gradlew assembleDebug bundleDebug --no-daemon --stacktrace
+          fi
 
-      - name: Stage APK artifact and print signing fingerprints
+      - name: Stage APK and AAB artifacts and print signing fingerprints
         run: |
           mkdir -p release
           cp android/app/build/outputs/apk/debug/app-debug.apk release/Stream-Live-Games.apk
-          ls -lh release/Stream-Live-Games.apk
+          if [ "${{ steps.release-signing.outputs.signed }}" = "true" ]; then
+            cp android/app/build/outputs/bundle/release/app-release.aab release/Stream-Live-Games.aab
+            AAB_MODE="Release-signed (ready for Google Play)"
+          else
+            cp android/app/build/outputs/bundle/debug/app-debug.aab release/Stream-Live-Games.aab
+            AAB_MODE="Debug-signed (add ANDROID_KEYSTORE_* secrets for Google Play upload)"
+          fi
+          ls -lh release/Stream-Live-Games.apk release/Stream-Live-Games.aab
           SHA1=$(keytool -printcert -jarfile release/Stream-Live-Games.apk | awk -F'SHA1: ' '/SHA1:/ {print $2; exit}' | tr -d '[:space:]')
           SHA256=$(keytool -printcert -jarfile release/Stream-Live-Games.apk | awk -F'SHA256: ' '/SHA256:/ {print $2; exit}' | tr -d '[:space:]')
           KEYSTORE_SHA1=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F'SHA1: ' '/SHA1:/ {print $2; exit}' | tr -d '[:space:]')
@@ -135,9 +170,11 @@ jobs:
             echo "::warning::APK SHA-1 ($SHA1) differs from cached debug keystore ($KEYSTORE_SHA1)"
           fi
           {
-            echo "### Stream Live Games APK Build Summary"
+            echo "### Stream Live Games Android Build Summary"
             echo ""
             echo "- **Package name:** \`com.venchy.ytlivestudio\`"
+            echo "- **APK:** \`Stream-Live-Games.apk\` (debug-signed)"
+            echo "- **AAB:** \`Stream-Live-Games.aab\` ($AAB_MODE)"
             echo "- **Firebase project:** \`gen-lang-client-0251684339\`"
             echo "- **Debug SHA-1 (add this to Firebase Console → Android App):** \`$SHA1\`"
             echo "- **Debug SHA-256:** \`$SHA256\`"
@@ -153,9 +190,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload Android AAB artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: stream-live-games-android-aab
+          path: release/Stream-Live-Games.aab
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Create GitHub Release on version tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          files: release/Stream-Live-Games.apk
+          files: |
+            release/Stream-Live-Games.apk
+            release/Stream-Live-Games.aab
           generate_release_notes: true
