@@ -141,16 +141,57 @@ jobs:
           fi
 
           KEYSTORE_FILE="$RUNNER_TEMP/release-upload.keystore"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          export KEYSTORE_FILE
+          node -e '
+            const fs = require("fs");
+            const raw = process.env.ANDROID_KEYSTORE_BASE64 || "";
+            const outPath = process.env.KEYSTORE_FILE;
+            // Remove BOM, certutil/PEM header/footer lines, surrounding quotes, and all whitespace
+            let cleaned = raw
+              .replace(/^\uFEFF/, "")
+              .replace(/-----(BEGIN|END)[^-]*-----/g, "")
+              .replace(/[\r\n\t\s]+/g, "")
+              .replace(/^["'\'']+|["'\'']+$/g, "");
 
-          if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Decoded keystore file is empty. Check ANDROID_KEYSTORE_BASE64."
-            exit 1
-          fi
+            const hasInvalid = /[^A-Za-z0-9+/=_-]/.test(cleaned);
+            if (!cleaned) {
+              console.error("::error::ANDROID_KEYSTORE_BASE64 is empty after cleaning.");
+              process.exit(1);
+            }
+            if (cleaned.length < 100) {
+              console.error(`::error::ANDROID_KEYSTORE_BASE64 looks too short (${cleaned.length} chars). Make sure you pasted the encoded contents of the .jks file (not its filename or path).`);
+              process.exit(1);
+            }
+            if (hasInvalid) {
+              const badChars = [...new Set((cleaned.match(/[^A-Za-z0-9+/=_-]/g) || []))].slice(0, 8).join(" ");
+              console.error(`::error::ANDROID_KEYSTORE_BASE64 contains invalid non-base64 characters: [${badChars}]. Re-encode cleanly with: [Convert]::ToBase64String([IO.File]::ReadAllBytes("my-release-key.jks")) | Set-Clipboard (Windows PowerShell) or base64 -w 0 my-release-key.jks (Linux/macOS).`);
+              process.exit(1);
+            }
+
+            // Normalize URL-safe base64 and restore missing padding if needed
+            cleaned = cleaned.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+            const mod = cleaned.length % 4;
+            if (mod === 1) {
+              console.error(`::error::ANDROID_KEYSTORE_BASE64 length (${cleaned.length}) is invalid/truncated (mod 4 == 1). Re-copy the entire base64 output without cutting off the end.`);
+              process.exit(1);
+            }
+            if (mod > 0) {
+              cleaned += "=".repeat(4 - mod);
+            }
+
+            const buf = Buffer.from(cleaned, "base64");
+            if (buf.length < 100) {
+              console.error(`::error::Decoded keystore is unexpectedly small (${buf.length} bytes).`);
+              process.exit(1);
+            }
+            fs.writeFileSync(outPath, buf);
+            const hexHead = buf.subarray(0, 4).toString("hex");
+            console.log(`Decoded release keystore: ${buf.length} bytes (header 0x${hexHead}, base64 len ${cleaned.length})`);
+          '
 
           # Verify password and alias before running Gradle so misconfigurations fail fast
           if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null 2>&1; then
-            echo "::error::Failed to open release keystore with ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS. Double-check your secret values."
+            echo "::error::Decoded keystore file could not be opened with ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS. Check that the keystore wasn't truncated when pasted and that password/alias match."
             exit 1
           fi
 
